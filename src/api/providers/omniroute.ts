@@ -157,24 +157,20 @@ export function isLockedToOmniRouteTier1(configuration: ProviderSettings): boole
  * auto-condense math (`willManageContext`) measures usage against the real window
  * instead of the flat `openAiModelInfoSaneDefaults.contextWindow` (128k) that every
  * route would otherwise share:
- *   - coder routes  -> qwen3.8-27b-nvfp4, vLLM --max-model-len 163840 (nix-flakes esnixi/vllm.nix)
- *   - planner/long/research/reviewer/tester -> ds4-glm53 via ollama, OLLAMA_CONTEXT_LENGTH 262144 (modules/profiles/ai.nix)
- *   - reader routes -> qwen3.5-9b reader, OmniRoute combo context_length 32768 (deliberately small 9B)
- *   - tiny/fast     -> small local models; keep conservative 32768
+ *   - code/research/long/reviewer/tester/frontier -> Qwen 3.8 27B NVFP4 on the 5090 (qwen27b MAX_TOKENS 262144)
+ *   - planner routes -> DeepSeek V4.1 1017 on the M5 Max (llama.cpp, 163840 per slot)
+ *   - reader routes  -> Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (granite4-infer --max-context 147456)
+ *   - tiny/fast/m5-reader -> small local models; keep conservative 32768
  *
  * Keep these in lockstep with the serving config when it changes. A route absent
  * from this map falls through to the profile's own `openAiCustomModelInfo` (or the
  * sane default), so an unknown/new route is never given a wrong window.
  */
 export const OMNIROUTE_ROUTE_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
-	// 27B coder on the 5090 (vLLM --max-model-len 163840).
-	"hybrid/code": 163840,
-	"pool/tier1/code": 163840,
-	"pool/tier2/code": 163840,
-	// GLM-5.3 on the M5 Max via ollama (OLLAMA_CONTEXT_LENGTH 262144).
-	"hybrid/planner": 262144,
-	"pool/tier1/planner": 262144,
-	"pool/tier2/planner": 262144,
+	// Qwen 3.8 27B NVFP4 on the 5090 (qwen27b MAX_TOKENS 262144).
+	"hybrid/code": 262144,
+	"pool/tier1/code": 262144,
+	"pool/tier2/code": 262144,
 	"hybrid/research": 262144,
 	"pool/tier1/research": 262144,
 	"hybrid/long": 262144,
@@ -182,16 +178,20 @@ export const OMNIROUTE_ROUTE_CONTEXT_WINDOWS: Readonly<Record<string, number>> =
 	"hybrid/reviewer": 262144,
 	"hybrid/tester": 262144,
 	"hybrid/frontier": 262144,
-	// 9B reader, kept deliberately small (OmniRoute combo context_length 32768).
-	"hybrid/reader": 32768,
-	"local/m5-reader": 32768,
-	// Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (granite4-infer --max-context 73728).
+	// DeepSeek V4.1 1017 on the M5 Max (llama.cpp, 163840 per slot).
+	"hybrid/planner": 163840,
+	"pool/tier1/planner": 163840,
+	"pool/tier2/planner": 163840,
+	// Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (granite4-infer --max-context 147456).
 	// Kept here, not as an OmniRoute combo context_length: that field also drives
 	// OmniRoute's reactive compaction, which trims every tool result to 2000 chars
-	// at this window and leaves the reader re-reading files it can never see whole.
-	"pool/tier1/reader": 73728,
-	"local/reader": 73728,
-	"secure/reader": 73728,
+	// at a small window and leaves the reader re-reading files it can never see whole.
+	"hybrid/reader": 147456,
+	"pool/tier1/reader": 147456,
+	"local/reader": 147456,
+	"secure/reader": 147456,
+	// Small local models.
+	"local/m5-reader": 32768,
 	"hybrid/tiny": 32768,
 	"hybrid/fast": 32768,
 }

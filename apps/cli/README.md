@@ -1,10 +1,16 @@
 # @roo-code/cli
 
-Command Line Interface for Roo Code - Run the Roo Code agent from the terminal without VSCode.
+Command Line Interface for the extension's agent - run the coding agent from
+the terminal without VS Code.
+
+> **Status:** this CLI is inherited from the upstream Roo Code line and is not
+> currently shipped or released from this repository: `menagerie-cli` is
+> intentionally deferred and is not a flake output (see `nix/README.md`).
+> Install and release instructions below refer to upstream Roo Code releases.
 
 ## Overview
 
-This CLI uses the `@roo-code/vscode-shim` package to provide a VSCode API compatibility layer, allowing the main Roo Code extension to run in a Node.js environment.
+This CLI uses the `@roo-code/vscode-shim` package to provide a VSCode API compatibility layer, allowing the main extension to run in a Node.js environment.
 
 ## Installation
 
@@ -134,7 +140,7 @@ printf '{"command":"start","requestId":"1","taskId":"018f7fc8-7c96-7f7c-98aa-2ec
 
 Normal CLI usage is login-free. Use `--provider` with your own API key, or set the provider environment variable directly.
 
-Roo Code Router has been removed from the CLI. The remaining `auth` commands only help inspect or delete any legacy Roo auth token still stored from older releases:
+The CLI's built-in Router has been removed from the CLI. The remaining `auth` commands only help inspect or delete any legacy Roo auth token still stored from older releases:
 
 ```bash
 # Check whether a legacy Roo auth token is still stored

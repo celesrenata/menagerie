@@ -1,5 +1,5 @@
 <!--
-Thank you for contributing to Zoo Code!
+Thank you for contributing to Menagerie!
 
 Before submitting your PR, please ensure:
 - It's linked to an approved GitHub Issue.
@@ -84,5 +84,6 @@ Does this PR necessitate updates to user-facing documentation?
 ### Get in Touch
 
 <!--
-Please provide your Discord username for reviewers or maintainers to reach you if they have questions about your PR
+Please let us know the best way to reach you with questions about your PR
+(e.g., a GitHub handle or email).
 -->

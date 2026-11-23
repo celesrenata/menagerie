@@ -204,7 +204,7 @@ describe("reader-ingestion boundary wiring (Property 11, Req 14.1/14.2/14.3/14.6
 		// lane continues where the small reader lane would be bounded. This proves
 		// the boundary binds to the resolved window, not a shared constant.
 		const coderWindow = resolveOmniRouteContextWindow("hybrid/code")
-		expect(coderWindow).toBe(163840)
+		expect(coderWindow).toBe(262144)
 		expect(coderWindow).toBeGreaterThan(READER_WINDOW)
 
 		const readerBound = WINDOW_FRACTION * READER_WINDOW * BYTES_PER_TOKEN

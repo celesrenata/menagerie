@@ -350,9 +350,9 @@ describe("resolveOmniRouteContextWindow", () => {
 	})
 
 	it("returns the mapped served window for a known route (constant fallback)", () => {
-		expect(resolveOmniRouteContextWindow("hybrid/code")).toBe(163840)
-		expect(resolveOmniRouteContextWindow("hybrid/planner")).toBe(262144)
-		expect(resolveOmniRouteContextWindow("hybrid/reader")).toBe(32768)
+		expect(resolveOmniRouteContextWindow("hybrid/code")).toBe(262144)
+		expect(resolveOmniRouteContextWindow("hybrid/planner")).toBe(163840)
+		expect(resolveOmniRouteContextWindow("hybrid/reader")).toBe(147456)
 	})
 
 	it("falls back to the profile window for an unknown route when one is given", () => {
@@ -366,13 +366,13 @@ describe("resolveOmniRouteContextWindow", () => {
 
 	it("prefers the constant map over the profile window and the 128k default", () => {
 		// A boilerplate profile default must not over-fill a small route or shrink a large one.
-		expect(resolveOmniRouteContextWindow("hybrid/reader", 131072)).toBe(32768)
-		expect(resolveOmniRouteContextWindow("hybrid/code", 32768)).toBe(163840)
+		expect(resolveOmniRouteContextWindow("hybrid/reader", 131072)).toBe(147456)
+		expect(resolveOmniRouteContextWindow("hybrid/code", 32768)).toBe(262144)
 	})
 
-	it("maps every coder route to the vLLM served max-model-len", () => {
+	it("maps every coder route to the qwen27b served MAX_TOKENS", () => {
 		for (const route of ["hybrid/code", "pool/tier1/code", "pool/tier2/code"]) {
-			expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS[route]).toBe(163840)
+			expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS[route]).toBe(262144)
 		}
 	})
 
@@ -403,7 +403,7 @@ describe("resolveOmniRouteContextWindow", () => {
 			refreshPublishedCatalogIfStale(serverUrl)
 			// hybrid/code is absent from the published catalog -> constant map (163840).
 			await vi.waitFor(() =>
-				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(163840),
+				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(262144),
 			)
 		})
 

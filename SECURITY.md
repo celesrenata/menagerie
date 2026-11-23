@@ -2,16 +2,21 @@
 
 ## Supported Versions
 
-We actively patch only the most recent minor release of Zoo Code. Older versions receive fixes at our discretion.
+We actively patch only the most recent minor release of Menagerie. Older
+versions receive fixes at our discretion.
 
 ## Reporting a Vulnerability
 
-Email support@zoocode.dev with:
+Report privately via
+[security advisories](https://github.com/celesrenata/menagerie/security/advisories/new),
+including:
 
 - A short summary of the issue
 - Steps to reproduce or a proof of concept
-- Any logs, stack traces, or screenshots that might help us understand the problem
+- Any logs, stack traces, or screenshots that might help us understand the
+  problem
 
-We acknowledge reports within 48 hours and aim to release a fix or mitigation within 30 days. While we work on a resolution, please keep the details private.
+We acknowledge reports within 48 hours and aim to release a fix or mitigation
+within 30 days. While we work on a resolution, please keep the details private.
 
-Thank you for helping us keep Zoo Code users safe.
+Thank you for helping us keep Menagerie users safe.

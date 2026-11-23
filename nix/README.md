@@ -26,7 +26,7 @@ darwinModules.default                   # services.menagerie — nix-darwin equi
 `menagerie-modes` lays its two profiles out in subdirectories so slugs never
 collide:
 
-- `aar/` — the AA&R v2 pack (default, 16 modes): `roomodes.yaml`, `roo/`, `tools/aar/`.
+- `aar/` — the AA&R v2 pack (default, 17 modes): `roomodes.yaml`, `roo/`, `tools/aar/`.
 - `repo/` — the in-repo 7-mode set: `roomodes.yaml`, `roo/`.
 
 ## Quick start — build and install the vsix
@@ -90,7 +90,7 @@ the bundled custom modes into the user's discovery paths.
 
     modes = {
       enable = true;                # default true
-      profile = "aar";             # "aar" (16 modes, default) or "repo" (7 modes)
+      profile = "aar";             # "aar" (17 modes, default) or "repo" (7 modes)
       editor = "code";             # code | code-insiders | cursor | codium
       global = true;                # seed profile roo/ into ~/.roo (global rules/skills/commands)
       projects = [ "~/dev/foo" ];  # seed <project>/.roomodes + <project>/.roo for project modes

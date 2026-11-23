@@ -583,6 +583,114 @@ describe("ClineProvider flicker-free cancel", () => {
 		expect(registry.current).toBe(mockTask2)
 	})
 
+	it("reattaches (does not rebuild) when rehydrating the live streaming current task", async () => {
+		// Regression: a webview reconnect (or Resume click) for a task that is still
+		// actively streaming must not evict + reconstruct it. The old code always
+		// went through createTaskWithHistoryItemUnlocked's rebuild path: it aborted
+		// the running instance and constructed a fresh Task, emitting a second
+		// TaskStarted and dropping the in-flight stream — the task appeared stopped.
+		const liveTask = {
+			taskId: "task-live",
+			instanceId: "live-instance",
+			abort: false,
+			abandoned: false,
+			isStreaming: true,
+			isWaitingForFirstChunk: false,
+			interactiveAsk: undefined,
+			resumableAsk: undefined,
+			idleAsk: undefined,
+			userPaused: false,
+			abortTask: vi.fn().mockResolvedValue(undefined),
+			emit: vi.fn(),
+			dispose: vi.fn().mockResolvedValue(undefined),
+		}
+		seedRegistry(provider, liveTask)
+		provider["taskEventListeners"] = new WeakMap()
+		const postMessageSpy = vi.spyOn(provider, "postMessageToWebview")
+
+		const historyItem: HistoryItem = {
+			id: "task-live", // Same id as the live current task
+			number: 1,
+			task: "live task",
+			ts: Date.now(),
+			tokensIn: 100,
+			tokensOut: 200,
+			totalCost: 0.001,
+			workspace: "/test/workspace",
+		}
+
+		await provider.createTaskWithHistoryItem(historyItem)
+
+		// The live instance must survive: no new Task constructed, no abort/evict.
+		expect(Task).not.toHaveBeenCalled()
+		expect(liveTask.abortTask).not.toHaveBeenCalled()
+
+		// Registry unchanged — the same live instance is still current.
+		const registry = provider["taskRegistry"]
+		expect(registry.length).toBe(1)
+		expect(registry.current).toBe(liveTask)
+
+		// Re-attach surfaced the running task to the (re-mounted) webview.
+		expect(provider.postStateToWebview).toHaveBeenCalled()
+		expect(postMessageSpy).toHaveBeenCalledWith({ type: "action", action: "focusInput" })
+	})
+
+	it("still rebuilds when rehydrating a current task that has finished (no pending ask)", async () => {
+		// A task that finished streaming with no pending ask is not live. An explicit
+		// resume of it must still rebuild: the in-place replace path aborts the old
+		// instance and constructs a fresh Task (which re-raises the resume ask).
+		const finishedTask = {
+			taskId: "task-finished",
+			instanceId: "finished-instance",
+			abort: false,
+			abandoned: false,
+			isStreaming: false,
+			isWaitingForFirstChunk: false,
+			interactiveAsk: undefined,
+			resumableAsk: undefined,
+			idleAsk: undefined,
+			userPaused: false,
+			abortTask: vi.fn().mockResolvedValue(undefined),
+			emit: vi.fn(),
+			dispose: vi.fn().mockResolvedValue(undefined),
+		}
+		seedRegistry(provider, finishedTask)
+		provider["taskEventListeners"] = new WeakMap()
+
+		const replacementTask = {
+			taskId: "task-finished",
+			instanceId: "finished-instance-rebuilt",
+			abortTask: vi.fn().mockResolvedValue(undefined),
+			emit: vi.fn(),
+			dispose: vi.fn().mockResolvedValue(undefined),
+		}
+		vi.mocked(Task).mockImplementation(function () {
+			return replacementTask as unknown as Task
+		})
+
+		const historyItem: HistoryItem = {
+			id: "task-finished", // Same id as the finished current task
+			number: 1,
+			task: "finished task",
+			ts: Date.now(),
+			tokensIn: 100,
+			tokensOut: 200,
+			totalCost: 0.001,
+			workspace: "/test/workspace",
+		}
+
+		await provider.createTaskWithHistoryItem(historyItem)
+
+		// Not live — the rebuild path ran: fresh Task constructed, old instance
+		// aborted + abandoned (in-place replace, no evict).
+		expect(Task).toHaveBeenCalled()
+		expect(finishedTask.abortTask).toHaveBeenCalledWith(true)
+
+		const registry = provider["taskRegistry"]
+		expect(registry.length).toBe(1)
+		expect(registry.current).toBe(replacementTask)
+	})
+
 	it("marks a cancelled delegated child as interrupted and keeps parent delegated (preserving resume path)", async () => {
 		const mockRootTask = { taskId: "root-1" }
 		const mockParentTask = { taskId: "parent-1" }
