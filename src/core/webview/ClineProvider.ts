@@ -1524,6 +1524,36 @@ export class ClineProvider
 		const currentTask = this.getCurrentTask()
 		const isRehydratingCurrentTask = currentTask && currentTask.taskId === historyItem.id
 
+		// If the requested task is the live current task and actively in progress,
+		// a webview reattach (reconnect / restoreTaskState / resumeTask) must not
+		// rebuild it: constructing a fresh Task, aborting the running instance,
+		// and calling run() would emit a second TaskStarted, drop the in-flight
+		// stream, and make the task appear lost/stopped to the client. Re-attach
+		// to the existing instance instead. A task that has finished streaming and
+		// has no pending ask (completed, idle) falls through to the rebuild path,
+		// which preserves explicit resume of completed/interrupted tasks
+		// (resume_completed_task ask, etc.).
+		const isCurrentTaskLive =
+			isRehydratingCurrentTask &&
+			!!currentTask &&
+			!currentTask.abort &&
+			!currentTask.abandoned &&
+			(currentTask.isStreaming ||
+				currentTask.isWaitingForFirstChunk ||
+				currentTask.interactiveAsk ||
+				currentTask.resumableAsk ||
+				currentTask.idleAsk ||
+				currentTask.userPaused)
+
+		if (isCurrentTaskLive) {
+			// Re-attach to the live instance: re-focus the view and re-post the
+			// current state so the (possibly re-mounted) webview shows the running
+			// task without a rebuild. No new Task, no abort, no second TaskStarted.
+			await this.postStateToWebview()
+			await this.postMessageToWebview({ type: "action", action: "focusInput" })
+			return this.getCurrentTask() ?? currentTask
+		}
+
 		if (!isRehydratingCurrentTask) {
 			await this.evictCurrentTask()
 		}

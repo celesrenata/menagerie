@@ -1,6 +1,7 @@
 # IPC (Inter-Process Communication)
 
-This package provides IPC functionality for Roo Code, allowing external applications to communicate with the extension through a socket-based interface.
+This package provides IPC functionality for Menagerie, allowing external
+applications to communicate with the extension through a socket-based interface.
 
 ## Available Commands
 
@@ -84,7 +85,7 @@ The IPC interface also emits task events that clients can listen to:
 
 ## Socket Path
 
-The socket path is typically located in the system's temporary directory and follows the pattern:
-
-- Unix/Linux/macOS: `/tmp/roo-code-{id}.sock`
-- Windows: `\\.\pipe\roo-code-{id}`
+The extension starts an IPC server only when the `ROO_CODE_IPC_SOCKET_PATH`
+environment variable is set (see `src/extension.ts`). The socket path is the
+value of that variable — whatever path you point the environment variable at
+is the path the client should connect to.

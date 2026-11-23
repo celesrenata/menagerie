@@ -132,7 +132,7 @@ in
         default = "aar";
         description = ''
           Which bundled modes profile to seed. "aar" is the AA&R v2 pack
-          (16 modes, canonical); "repo" is the in-repo 7-mode set. Only one is
+          (17 modes, canonical); "repo" is the in-repo 7-mode set. Only one is
           seeded to avoid slug collisions.
         '';
       };

@@ -1,9 +1,19 @@
 # Design: OmniRoute as the single owner of routing/tiering/placement
 
-Status: draft · Owner: celes · Base branch: `feat/parallel-tasks-import`
+Status: implemented · Owner: celes · Base branch: `feat/parallel-tasks-import`
 Companion spec: `docs/architecture/parallel-tasks-gpu-routing-spec.md` (this design
 supersedes that spec's §2.1–§2.4 and §3 tier/placement direction; §1, §2.5, §2.6
 and the parallel-execution subsystem it describes are unchanged).
+
+> **Status note:** the core routing rewrite described here has landed. The
+> client-side "routing tier" system in the "before" sections
+> (`omnirouteTier.ts`, `routingTier.ts`, `RoutingTierSelector.tsx`, the
+> `omniroute.celestium.life` hostname literal) is removed; OmniRoute is now
+> detected by the `openAiIsOmniRoute` flag (no URL/hostname parsing), the tier is
+> a global `omniRouteTier` setting (1–5) surfaced in
+> `webview-ui/src/components/chat/OmniRouteTierDropdown.tsx`, and
+> `X-OmniRoute-Tier` is attached in `src/api/providers/omniroute.ts`. The "before"
+> description is kept for provenance only.
 
 ## Overview
 
