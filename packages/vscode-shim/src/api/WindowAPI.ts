@@ -23,7 +23,14 @@ import type {
 	DecorationRenderOptions,
 } from "../interfaces/editor.js"
 import type { TextDocument } from "../interfaces/document.js"
-import type { Terminal, TerminalDimensionsChangeEvent, TerminalDataWriteEvent } from "../interfaces/terminal.js"
+import type {
+	Terminal,
+	TerminalDimensionsChangeEvent,
+	TerminalDataWriteEvent,
+	TerminalShellExecutionEvent,
+	TerminalShellExecutionEndEvent,
+	TerminalShellIntegrationChangeEvent,
+} from "../interfaces/terminal.js"
 import type {
 	WebviewViewProvider,
 	WebviewView,
@@ -31,6 +38,9 @@ import type {
 	ViewBadge,
 	WebviewViewProviderOptions,
 	UriHandler,
+	WebviewOptions,
+	WebviewPanel,
+	TreeView,
 } from "../interfaces/webview.js"
 import type { QuickPickOptions, InputBoxOptions, OpenDialogOptions, Disposable } from "../interfaces/workspace.js"
 import type { CancellationToken } from "../interfaces/document.js"
@@ -148,6 +158,32 @@ export class WindowAPI {
 		return Promise.resolve([])
 	}
 
+	showSaveDialog(_options?: OpenDialogOptions): Thenable<Uri | undefined> {
+		// No file dialogs in CLI/headless mode.
+		return Promise.resolve(undefined)
+	}
+
+	/**
+	 * Run `task` with a no-op progress reporter. There is no visible progress
+	 * UI in CLI/headless mode, so `report()` is ignored and the cancellation
+	 * token never fires. This is what lets MCP OAuth `withProgress` flows run
+	 * headlessly.
+	 */
+	async withProgress<T>(
+		_options: unknown,
+		task: (
+			progress: { report(_: unknown): void },
+			cancellationToken: { isCancellationRequested: boolean; onCancellationRequested: (l: (e: unknown) => void) => Disposable },
+		) => Thenable<T>,
+	): Promise<T> {
+		const noProgress = { report: (_: unknown) => {} }
+		const noCancel = {
+			isCancellationRequested: false,
+			onCancellationRequested: () => ({ dispose: () => {} }),
+		}
+		return task(noProgress, noCancel)
+	}
+
 	async showTextDocument(
 		documentOrUri: TextDocument | Uri,
 		columnOrOptions?: ViewColumn | TextDocumentShowOptions,
@@ -201,6 +237,44 @@ export class WindowAPI {
 
 		logs.debug("Returning editor from showTextDocument", "VSCode.Window")
 		return placeholderEditor
+	}
+
+	/**
+	 * Create a webview panel. In headless/CLI mode the panel is inert: it is
+	 * tracked so dispose()/reveal() are safe no-ops, but no webview is
+	 * rendered and postMessage always resolves false. This is what lets
+	 * worker-panel creation (editor-tabs presentation) run headlessly.
+	 */
+	createWebviewPanel(
+		viewType: string,
+		title: string,
+		_showOptions: unknown,
+		_options?: WebviewOptions,
+	): WebviewPanel {
+		logs.debug(`createWebviewPanel called: ${viewType} / ${title}`, "VSCode.Window")
+		const onDidDispose = new EventEmitter<void>()
+		const onDidRename = new EventEmitter<{ name: string }>()
+		const disposed = { value: false }
+		return {
+			title,
+			options: { viewColumn: undefined, preserveFocus: true },
+			webview: {
+				html: "",
+				options: _options ?? {},
+				cspSource: "vscode-resource:",
+				postMessage: () => Promise.resolve(false),
+				onDidReceiveMessage: () => ({ dispose: () => {} }),
+				asWebviewUri: (localResource: Uri) => localResource,
+			},
+			onDidDispose: (listener: () => void) => onDidDispose.event(listener),
+			onDidRename: (listener: (e: { name: string }) => void) => onDidRename.event(listener),
+			reveal: () => {},
+			dispose: () => {
+				if (disposed.value) return
+				disposed.value = true
+				onDidDispose.fire()
+			},
+		}
 	}
 
 	registerWebviewViewProvider(
@@ -310,6 +384,17 @@ export class WindowAPI {
 		}
 	}
 
+	/** Headless: there is no tree UI, so return an inert view that satisfies callers. */
+	createTreeView(_viewId: string, _options?: unknown): TreeView & Disposable {
+		const noOp: Disposable = { dispose: () => {} }
+		return {
+			visible: false,
+			onDidChangeVisibility: () => noOp,
+			onDidDispose: () => noOp,
+			reveal: async () => {},
+			dispose: () => noOp.dispose(),
+		}
+	}
 	registerUriHandler(_handler: UriHandler): Disposable {
 		// Store the URI handler for later use
 		return {
@@ -350,6 +435,26 @@ export class WindowAPI {
 
 	onDidWriteTerminalData(_listener: (event: TerminalDataWriteEvent) => void): Disposable {
 		return { dispose: () => {} }
+	}
+
+	// Terminal shell-integration events: inert no-ops in headless/CLI mode.
+	// The engine's terminal path (ExecaTerminal) never fires these, but the
+	// runtime type-checks against them, so they must exist.
+	onDidStartTerminalShellExecution(_listener: (event: TerminalShellExecutionEvent) => void): Disposable {
+		return { dispose: () => {} }
+	}
+
+	onDidEndTerminalShellExecution(_listener: (event: TerminalShellExecutionEndEvent) => void): Disposable {
+		return { dispose: () => {} }
+	}
+
+	onDidChangeTerminalShellIntegration(_listener: (event: TerminalShellIntegrationChangeEvent) => void): Disposable {
+		return { dispose: () => {} }
+	}
+
+	get activeTextEditor(): TextEditor | undefined {
+		// No editor is open in CLI/headless mode.
+		return undefined
 	}
 
 	get activeTerminal(): Terminal | undefined {
