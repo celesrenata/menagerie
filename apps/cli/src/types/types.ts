@@ -7,6 +7,8 @@ export const supportedProviders = [
 	providerIdentifiers.gemini,
 	providerIdentifiers.openrouter,
 	providerIdentifiers.vercelAiGateway,
+	// OpenAI-compatible, used for OmniRoute: OPENAI_BASE_URL is the server root, OMNIROUTE=1 marks it as OmniRoute
+	providerIdentifiers.openai,
 ] as const satisfies ProviderName[]
 
 export type SupportedProvider = (typeof supportedProviders)[number]
