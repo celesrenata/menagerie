@@ -4,6 +4,7 @@ import { BackgroundBatchService } from "../task/background/BackgroundBatchServic
 import os from "os"
 import * as path from "path"
 import fs from "fs/promises"
+import { executeStoragePrune, getStorageUsageSummary, planStoragePrune } from "../task-persistence/storagePrune"
 import EventEmitter from "events"
 import crypto from "crypto"
 
@@ -151,7 +152,7 @@ import { CustomModesManager } from "../config/CustomModesManager"
 import { Task } from "../task/Task"
 
 import { webviewMessageHandler } from "./webviewMessageHandler"
-import type { ClineMessage, TodoItem } from "@roo-code/types"
+import type { ClineMessage, StoragePruneRequest, StorageUsagePayload, TodoItem } from "@roo-code/types"
 import {
 	type ApiMessage,
 	readApiMessages,
@@ -2914,6 +2915,64 @@ export class ClineProvider
 		}
 	}
 
+	/**
+	 * Storage panel backend: report usage, preview a prune, or run it. The plan is always
+	 * recomputed here from the request parameters, never taken from the webview.
+	 */
+	async handleStorageRequest(request: StoragePruneRequest | undefined): Promise<void> {
+		const post = (storageUsage: StorageUsagePayload) =>
+			this.postMessageToWebview({ type: "storageUsage", storageUsage })
+		try {
+			const { getStorageBasePath } = await import("../../utils/storage")
+			const base = await getStorageBasePath(this.contextProxy.globalStorageUri.fsPath)
+			if (!request) {
+				await post({ status: "usage", usage: await getStorageUsageSummary(base) })
+				return
+			}
+			const olderThanDays = Number(request.olderThanDays)
+			const keepRecent = Number(request.keepRecent)
+			if (
+				(request.mode !== "checkpoints" && request.mode !== "tasks") ||
+				!Number.isFinite(olderThanDays) ||
+				olderThanDays < 0 ||
+				!Number.isFinite(keepRecent) ||
+				keepRecent < 0
+			) {
+				await post({ status: "error", error: "Invalid prune request" })
+				return
+			}
+			const plan = await planStoragePrune({
+				storageBasePath: base,
+				historyItems: this.taskHistoryStore.getAll(),
+				// Pop-out tabs run their own provider; collect live tasks from every instance.
+				liveTaskIds: new Set(ClineProvider.getAllInstances().flatMap((p) => p.getCurrentTaskStack())),
+				mode: request.mode,
+				olderThanDays,
+				keepRecent,
+			})
+			if (request.dryRun) {
+				await post({ status: "preview", plan })
+				return
+			}
+			const result = await executeStoragePrune({
+				plan,
+				storageBasePath: base,
+				deleteTask: (taskId) => this.deleteTaskWithId(taskId),
+			})
+			this.log(
+				`[storagePrune] mode=${plan.mode} freed=${result.freedBytes} failed=${result.failedTaskIds.length}`,
+			)
+			await post({
+				status: "pruned",
+				plan,
+				freedBytes: result.freedBytes,
+				failedTaskIds: result.failedTaskIds,
+				usage: await getStorageUsageSummary(base),
+			})
+		} catch (error) {
+			await post({ status: "error", error: error instanceof Error ? error.message : String(error) })
+		}
+	}
 	async deleteTaskFromState(id: string) {
 		await this.taskHistoryStore.delete(id)
 		this.recentTasksCache = undefined

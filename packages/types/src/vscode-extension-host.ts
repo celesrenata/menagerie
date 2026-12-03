@@ -36,6 +36,45 @@ import type { WorktreeIncludeStatus } from "./worktree.js"
  * ExtensionMessage
  * Extension -> Webview | CLI
  */
+export type StoragePruneMode = "checkpoints" | "tasks"
+export interface StoragePruneRequest {
+	mode: StoragePruneMode
+	/** Only tasks last active more than this many days ago are eligible. */
+	olderThanDays: number
+	/** The N most recent tasks are never eligible. */
+	keepRecent: number
+	/** true = compute the plan only; false = execute it. */
+	dryRun: boolean
+}
+export interface StoragePruneEntry {
+	taskId: string
+	title: string
+	ts: number
+	/** Bytes that would be freed for this entry. */
+	bytes: number
+}
+export interface StoragePrunePlan {
+	mode: StoragePruneMode
+	entries: StoragePruneEntry[]
+	bytesToFree: number
+	/** Tasks skipped because they are running, delegated, or have such subtasks. */
+	protectedCount: number
+}
+export interface StorageUsageSummary {
+	totalBytes: number
+	checkpointBytes: number
+	taskDirCount: number
+	taskDirsWithCheckpoints: number
+}
+export interface StorageUsagePayload {
+	status: "usage" | "preview" | "pruned" | "error"
+	usage?: StorageUsageSummary
+	plan?: StoragePrunePlan
+	/** Set after execution. */
+	freedBytes?: number
+	failedTaskIds?: string[]
+	error?: string
+}
 export interface ExtensionMessage {
 	type:
 		| "action"
@@ -125,7 +164,10 @@ export interface ExtensionMessage {
 		| "observatoryPersisted"
 		| "observatoryMastermind"
 		| "observatoryError"
+		| "storageUsage"
 	text?: string
+	/** Storage usage / prune preview / prune result for the Settings Storage panel */
+	storageUsage?: StorageUsagePayload
 	/** For fileContent: { path, content, error? } */
 	fileContent?: { path: string; content: string | null; error?: string }
 	payload?: any // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -565,6 +607,8 @@ export interface WebviewMessage {
 	type:
 		| "updateTodoList"
 		| "deleteMultipleTasksWithIds"
+		| "getStorageUsage"
+		| "pruneStorage"
 		| "currentApiConfigName"
 		| "saveApiConfiguration"
 		| "upsertApiConfiguration"
@@ -859,6 +903,7 @@ export interface WebviewMessage {
 	requestId?: string
 	themeFixture?: WebviewThemeFixture
 	ids?: string[]
+	storagePrune?: StoragePruneRequest
 	terminalOperation?: "continue" | "abort"
 	messageTs?: number
 	restoreCheckpoint?: boolean

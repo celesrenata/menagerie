@@ -135,15 +135,24 @@ function titleOf(item: HistoryItem | undefined, fallback: string): string {
  *   them. A tree is skipped when any task in it is live or in an active/delegated state.
  *
  * In both modes the `keepRecent` newest candidates and anything newer than `olderThanDays`
- * are kept, and live or active/delegated tasks are never touched.
+ * are kept. Live tasks are never touched; active/delegated tasks are protected only while
+ * they are newer than `olderThanDays` (older ones are stale leftovers of ended sessions).
  */
 export async function planStoragePrune(input: PlanStoragePruneInput): Promise<StoragePrunePlan> {
 	const now = input.now ?? Date.now()
 	const cutoff = now - Math.max(0, input.olderThanDays) * DAY_MS
 	const keepRecent = Math.max(0, Math.floor(input.keepRecent))
 	const byId = new Map(input.historyItems.map((item) => [item.id, item]))
-	const isProtectedItem = (id: string) =>
-		input.liveTaskIds.has(id) || PROTECTED_STATUSES.has(byId.get(id)?.status ?? "")
+	// A task loaded in memory is always protected. A persisted active/delegated status only
+	// protects a task touched inside the age window: sessions that end abruptly leave tasks
+	// marked active forever, and trusting that alone pinned whole stale trees (tens of GB).
+	const isProtectedItem = (id: string) => {
+		if (input.liveTaskIds.has(id)) {
+			return true
+		}
+		const item = byId.get(id)
+		return PROTECTED_STATUSES.has(item?.status ?? "") && (item?.ts ?? 0) >= cutoff
+	}
 
 	interface Candidate {
 		taskId: string
