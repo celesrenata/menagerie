@@ -343,6 +343,26 @@ describe("fetchOmniRouteCatalog", () => {
 	})
 })
 
+describe("Inkling experimental routes", () => {
+	it("publish the slot's total window, never the Qwen window", () => {
+		expect(resolveOmniRouteContextWindow("experimental/inkling")).toBe(163840)
+		expect(resolveOmniRouteContextWindow("experimental/inkling-code")).toBe(163840)
+	})
+
+	it("are not reached by the tier ladder: a tier override leaves them untouched", () => {
+		expect(applyOmniRouteTierToModel("experimental/inkling-code", 1)).toBe("experimental/inkling-code")
+		expect(applyOmniRouteTierToModel("experimental/inkling", 3)).toBe("experimental/inkling")
+	})
+
+	it("no hybrid or pool route maps to the Inkling window by accident", () => {
+		for (const [route, window] of Object.entries(OMNIROUTE_ROUTE_CONTEXT_WINDOWS)) {
+			if (window === 163840 && !route.startsWith("experimental/")) {
+				expect(route).toMatch(/planner/) // the DeepSeek planner routes share 163840
+			}
+		}
+	})
+})
+
 describe("resolveOmniRouteContextWindow", () => {
 	afterEach(() => {
 		__resetPublishedCatalogCache()

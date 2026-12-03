@@ -8,6 +8,7 @@ const envVarMap: Record<SupportedProvider, string> = {
 	[providerIdentifiers.gemini]: "GOOGLE_API_KEY",
 	[providerIdentifiers.openrouter]: "OPENROUTER_API_KEY",
 	[providerIdentifiers.vercelAiGateway]: "VERCEL_AI_GATEWAY_API_KEY",
+	[providerIdentifiers.openai]: "OPENAI_COMPATIBLE_API_KEY",
 }
 
 export function getEnvVarName(provider: SupportedProvider): string {
@@ -46,6 +47,13 @@ export function getProviderSettings(
 		case providerIdentifiers.vercelAiGateway:
 			if (apiKey) config.vercelAiGatewayApiKey = apiKey
 			if (model) config.vercelAiGatewayModelId = model
+			break
+		case providerIdentifiers.openai:
+			// an OpenAI-compatible server (OmniRoute): the base URL and the OmniRoute flag come from the environment
+			if (apiKey) config.openAiApiKey = apiKey
+			if (model) config.openAiModelId = model
+			if (process.env.OPENAI_BASE_URL) config.openAiBaseUrl = process.env.OPENAI_BASE_URL
+			if (process.env.OMNIROUTE === "1") config.openAiIsOmniRoute = true
 			break
 		default:
 			if (apiKey) config.apiKey = apiKey

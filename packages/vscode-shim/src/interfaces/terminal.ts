@@ -74,3 +74,28 @@ export interface TerminalDataWriteEvent {
 	terminal: Terminal
 	data: string
 }
+
+/**
+ * Event fired when a shell execution starts in a terminal (shell integration).
+ */
+export interface TerminalShellExecutionEvent {
+	terminal: Terminal
+	executionId: number
+}
+
+/**
+ * Event fired when a shell execution ends in a terminal (shell integration).
+ */
+export interface TerminalShellExecutionEndEvent {
+	terminal: Terminal
+	exitCode: number | undefined
+	executionId: number
+}
+
+/**
+ * Event fired when terminal shell integration changes.
+ */
+export interface TerminalShellIntegrationChangeEvent {
+	terminal: Terminal
+	shellIntegration: unknown
+}

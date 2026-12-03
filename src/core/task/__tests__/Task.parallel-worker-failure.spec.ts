@@ -19,6 +19,7 @@ import { ClineProvider } from "../../webview/ClineProvider"
 import { ContextProxy } from "../../config/ContextProxy"
 import { checkContextWindowExceededError } from "../../context/context-management/context-error-handling"
 import { CONTEXT_OVERFLOW_NON_RECOVERABLE } from "../contextRecoveryClassifier"
+import { CONTEXT_RESCUE_LADDER } from "../contextRescue"
 import { OutputTokenLimitError } from "../../../api/providers/utils/output-token-limit-error"
 import type { ApiStream, ApiStreamChunk } from "../../../api/transform/stream"
 import { asyncStreamFrom } from "../../../test-utils/stream"
@@ -784,8 +785,18 @@ describe("Task parallel worker failure (A4)", () => {
 			const contextError = () =>
 				Object.assign(new Error("This model's maximum context length is 8192 tokens"), { status: 400 })
 
+			// These cover the Tenacity branch, so the failsafe ladder is marked as already tried.
+			const exhaustLadder = (task: Task) => {
+				task["contextRescueStagesUsed"] = new Set(CONTEXT_RESCUE_LADDER)
+			}
+			const shrinkingDecision = (irreducibleTokens: number) => ({
+				...terminalDecision,
+				terminalError: { ...terminalDecision.terminalError, irreducibleTokens },
+			})
+
 			it("fails the worker immediately when Tenacity is off", async () => {
 				const { task, access, steps, createMessage, run } = await createLoopTask()
+				exhaustLadder(task)
 				vi.spyOn(access, "handleContextWindowExceededError").mockResolvedValue(terminalDecision)
 				steps.push(...times(5, () => streamThenThrow([], contextError())))
 
@@ -795,16 +806,70 @@ describe("Task parallel worker failure (A4)", () => {
 				expect(task.parallelWorkerFailure).toBe("context overflow terminal")
 			})
 
-			it("retries the recovery while the budget lasts, then fails", async () => {
+			it("retries the recovery while the budget lasts and each pass shrinks the core, then fails", async () => {
 				await setTenacity({ tries: 2 })
 				const { task, access, steps, createMessage, run } = await createLoopTask()
-				vi.spyOn(access, "handleContextWindowExceededError").mockResolvedValue(terminalDecision)
+				exhaustLadder(task)
+				vi.spyOn(access, "handleContextWindowExceededError")
+					.mockResolvedValueOnce(shrinkingDecision(1000))
+					.mockResolvedValueOnce(shrinkingDecision(900))
+					.mockResolvedValue(shrinkingDecision(800))
 				steps.push(...times(10, () => streamThenThrow([], contextError())))
 
 				await run()
 
 				expect(createMessage).toHaveBeenCalledTimes(3)
 				expect(task.parallelWorkerFailure).toBe("context overflow terminal")
+			})
+
+			it("stops retrying when a pass makes no progress, even unlimited on tier1", async () => {
+				lockToTier1()
+				await setTenacity({ unlimited: true })
+				const { task, access, steps, createMessage, run } = await createLoopTask()
+				exhaustLadder(task)
+				vi.spyOn(access, "handleContextWindowExceededError").mockResolvedValue(terminalDecision)
+				steps.push(...times(10, () => streamThenThrow([], contextError())))
+
+				await run()
+
+				// The first terminal pass retries once; the identical second pass is no progress.
+				expect(createMessage).toHaveBeenCalledTimes(2)
+				expect(task.parallelWorkerFailure).toBe("context overflow terminal")
+			})
+
+			it("caps context recovery retries even unlimited on tier1", async () => {
+				lockToTier1()
+				await setTenacity({ unlimited: true })
+				const { task, access, steps, createMessage, run } = await createLoopTask()
+				exhaustLadder(task)
+				const spy = vi.spyOn(access, "handleContextWindowExceededError")
+				for (let i = 0; i < 20; i++) spy.mockResolvedValueOnce(shrinkingDecision(100_000 - i * 4_000))
+				steps.push(...times(20, () => streamThenThrow([], contextError())))
+
+				await run()
+
+				// Continuations past the legacy allowance draw on one context_recovery counter, capped at
+				// CONTEXT_RECOVERY_TENACITY_CAP (5); once it is spent the worker fails instead of falling
+				// through to the generic API retry path.
+				expect(createMessage).toHaveBeenCalledTimes(5)
+				expect(task.parallelWorkerFailure).toContain("context-recovery retry cap")
+			})
+
+			it("updates one Tenacity status line in place instead of adding one per retry", async () => {
+				await setTenacity({ tries: 3 })
+				const { task, access, steps, run } = await createLoopTask()
+				exhaustLadder(task)
+				const spy = vi.spyOn(access, "handleContextWindowExceededError")
+				for (let i = 0; i < 10; i++) spy.mockResolvedValueOnce(shrinkingDecision(1000 - i * 50))
+				steps.push(...times(10, () => streamThenThrow([], contextError())))
+
+				await run()
+
+				const statusLines = task.clineMessages.filter(
+					(message) => message.say === "text" && message.text?.startsWith("Tenacity: retry "),
+				)
+				expect(statusLines).toHaveLength(1)
+				expect(statusLines[0]!.text).toBe("Tenacity: retry 3 of 3 (context_recovery)")
 			})
 		})
 	})

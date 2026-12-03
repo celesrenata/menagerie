@@ -190,6 +190,11 @@ export const OMNIROUTE_ROUTE_CONTEXT_WINDOWS: Readonly<Record<string, number>> =
 	"pool/tier1/reader": 65536,
 	"local/reader": 65536,
 	"secure/reader": 65536,
+	// Inkling 2 Mini (Basalt, NVFP4 KV) on the 5090: explicit, opt-in experimental routes. 163840 is the per-slot TOTAL
+	// (prompt plus reply), not an input budget; the reply reservation comes from the profile's max output tokens.
+	// Never reached through hybrid/* or pool/*: a profile must name one of these routes to use Inkling.
+	"experimental/inkling": 163840,
+	"experimental/inkling-code": 163840,
 	// Small local models.
 	"local/m5-reader": 32768,
 	"hybrid/tiny": 32768,

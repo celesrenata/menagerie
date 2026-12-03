@@ -75,3 +75,19 @@ describe("getApiKeyFromEnv", () => {
 		expect(getApiKeyFromEnv("anthropic")).toBeUndefined()
 	})
 })
+
+describe("openai-compatible (OmniRoute)", () => {
+	it("takes the base URL and the OmniRoute flag from the environment", () => {
+		process.env.OPENAI_BASE_URL = "https://omniroute.example/v1"
+		process.env.OMNIROUTE = "1"
+		expect(getProviderSettings(providerIdentifiers.openai, "k", "experimental/inkling-code")).toEqual({
+			apiProvider: providerIdentifiers.openai,
+			openAiApiKey: "k",
+			openAiModelId: "experimental/inkling-code",
+			openAiBaseUrl: "https://omniroute.example/v1",
+			openAiIsOmniRoute: true,
+		})
+		delete process.env.OPENAI_BASE_URL
+		delete process.env.OMNIROUTE
+	})
+})

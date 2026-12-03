@@ -109,6 +109,8 @@ export function createVSCodeAPIMock(
 		shell: process.env.SHELL || "/bin/bash",
 		uriScheme: "vscode",
 		uiKind: 1, // Desktop
+		isTelemetryEnabled: false,
+		onDidChangeTelemetryEnabled: (_listener: (enabled: boolean) => void): Disposable => ({ dispose: () => {} }),
 		openExternal: async (uri: Uri): Promise<boolean> => {
 			logs.info(`Would open external URL: ${uri.toString()}`, "VSCode.Env")
 			return true
@@ -318,6 +320,14 @@ export function createVSCodeAPIMock(
 		// Add URI handler
 		UriHandler: class implements UriHandler {
 			handleUri = (_uri: Uri) => {}
+		},
+		// Language model API. The runtime's `vscode-lm` provider (Copilot) is
+		// the only consumer of `vscode.lm`; it is not used in headless mode.
+		// `selectChatModels` returns an empty array so provider code that
+		// defensively calls it (e.g. `getVsCodeLmModels`) yields no models and
+		// falls back to its minimal-model path.
+		lm: {
+			selectChatModels: async (_selector?: unknown): Promise<unknown[]> => [],
 		},
 	}
 }

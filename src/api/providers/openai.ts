@@ -300,8 +300,11 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 			type: "usage",
 			inputTokens: usage?.prompt_tokens || 0,
 			outputTokens: usage?.completion_tokens || 0,
-			cacheWriteTokens: usage?.cache_creation_input_tokens || undefined,
-			cacheReadTokens: usage?.cache_read_input_tokens || undefined,
+			// Anthropic-style fields first, then the OpenAI-style `prompt_tokens_details` that
+			// OpenAI-compatible servers (including OmniRoute) use to report prefix-cache hits.
+			cacheWriteTokens:
+				usage?.cache_creation_input_tokens || usage?.prompt_tokens_details?.cache_write_tokens || undefined,
+			cacheReadTokens: usage?.cache_read_input_tokens || usage?.prompt_tokens_details?.cached_tokens || undefined,
 		}
 	}
 
@@ -324,9 +327,13 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 		// <think></think> and re-prefill from scratch. An explicit false still wins.
 		const isOmni = isOmniRoute({ ...this.options, apiProvider: providerIdentifiers.openai })
 		let info: ModelInfo =
-			isOmni && baseInfo.preserveReasoning === undefined
-				? { ...baseInfo, preserveReasoning: true }
-				: baseInfo
+			isOmni && baseInfo.preserveReasoning === undefined ? { ...baseInfo, preserveReasoning: true } : baseInfo
+		// OmniRoute profiles get prompt caching unless the profile's custom model info sets it
+		// explicitly: the shared sane defaults say `false`, which would silently disable the
+		// cache_control markers on every OmniRoute request.
+		if (isOmni && this.options.openAiCustomModelInfo?.supportsPromptCache === undefined) {
+			info = { ...info, supportsPromptCache: true }
+		}
 		// Route-aware context window: when this is an OmniRoute profile, measure auto-condense
 		// against the route's real served window instead of the flat sane default. Precedence is
 		// the LAST SUCCESSFUL published catalog for this profile's server URL, then the built-in
@@ -637,9 +644,10 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 	 * no lane name is attached to any other request. The name is sent verbatim —
 	 * the caller supplies one of the four exact capability-lanes-routing names.
 	 */
-	private withOmniRouteLaneMetadata<
-		T extends { user?: string },
-	>(requestOptions: T, metadata?: ApiHandlerCreateMessageMetadata): T {
+	private withOmniRouteLaneMetadata<T extends { user?: string }>(
+		requestOptions: T,
+		metadata?: ApiHandlerCreateMessageMetadata,
+	): T {
 		const lane = metadata?.capabilityLane
 		if (!lane) {
 			return requestOptions
