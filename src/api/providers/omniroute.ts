@@ -159,7 +159,7 @@ export function isLockedToOmniRouteTier1(configuration: ProviderSettings): boole
  * route would otherwise share:
  *   - code/research/long/reviewer/tester/frontier -> Qwen 3.8 27B NVFP4 on the 5090 (qwen27b MAX_TOKENS 262144)
  *   - planner routes -> DeepSeek V4.1 1017 on the M5 Max (llama.cpp, 163840 per slot)
- *   - reader routes  -> Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (granite4-infer --max-context 147456)
+ *   - reader routes  -> Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (vLLM max_model_len 65536)
  *   - tiny/fast/m5-reader -> small local models; keep conservative 32768
  *
  * Keep these in lockstep with the serving config when it changes. A route absent
@@ -182,14 +182,14 @@ export const OMNIROUTE_ROUTE_CONTEXT_WINDOWS: Readonly<Record<string, number>> =
 	"hybrid/planner": 163840,
 	"pool/tier1/planner": 163840,
 	"pool/tier2/planner": 163840,
-	// Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (granite4-infer --max-context 147456).
+	// Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (vLLM max_model_len 65536).
 	// Kept here, not as an OmniRoute combo context_length: that field also drives
 	// OmniRoute's reactive compaction, which trims every tool result to 2000 chars
 	// at a small window and leaves the reader re-reading files it can never see whole.
-	"hybrid/reader": 147456,
-	"pool/tier1/reader": 147456,
-	"local/reader": 147456,
-	"secure/reader": 147456,
+	"hybrid/reader": 65536,
+	"pool/tier1/reader": 65536,
+	"local/reader": 65536,
+	"secure/reader": 65536,
 	// Small local models.
 	"local/m5-reader": 32768,
 	"hybrid/tiny": 32768,

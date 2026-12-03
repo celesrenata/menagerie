@@ -352,7 +352,7 @@ describe("resolveOmniRouteContextWindow", () => {
 	it("returns the mapped served window for a known route (constant fallback)", () => {
 		expect(resolveOmniRouteContextWindow("hybrid/code")).toBe(262144)
 		expect(resolveOmniRouteContextWindow("hybrid/planner")).toBe(163840)
-		expect(resolveOmniRouteContextWindow("hybrid/reader")).toBe(147456)
+		expect(resolveOmniRouteContextWindow("hybrid/reader")).toBe(65536)
 	})
 
 	it("falls back to the profile window for an unknown route when one is given", () => {
@@ -366,7 +366,7 @@ describe("resolveOmniRouteContextWindow", () => {
 
 	it("prefers the constant map over the profile window and the 128k default", () => {
 		// A boilerplate profile default must not over-fill a small route or shrink a large one.
-		expect(resolveOmniRouteContextWindow("hybrid/reader", 131072)).toBe(147456)
+		expect(resolveOmniRouteContextWindow("hybrid/reader", 131072)).toBe(65536)
 		expect(resolveOmniRouteContextWindow("hybrid/code", 32768)).toBe(262144)
 	})
 

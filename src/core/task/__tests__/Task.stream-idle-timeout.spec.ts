@@ -417,6 +417,42 @@ describe("Task stream first-chunk and idle timeouts", () => {
 		expect(apiReqStartedRows(task).some((row) => row.cancelReason === "streaming_failed")).toBe(false)
 	})
 
+	it("reissues a request still waiting for its first chunk after a model switch, without backoff", async () => {
+		const { task, createMessage, backoffAndAnnounce, stopLoop, run } = await createLoopTask()
+		let restarted: boolean | undefined
+		createMessage
+			.mockImplementationOnce(() =>
+				stallingStream([], () => {
+					setTimeout(() => {
+						restarted = task.restartRequestForModelSwitch()
+					}, 0)
+				}),
+			)
+			.mockImplementationOnce(() => asyncStreamFrom<ApiStreamChunk>([{ type: "text", text: "ok" }]))
+			.mockImplementationOnce(() => stopLoop())
+
+		await run()
+
+		expect(restarted).toBe(true)
+		// The stalled request plus the reissue, then the stop request.
+		expect(createMessage).toHaveBeenCalledTimes(3)
+		// Only the stop request backs off; the model-switch restart does not.
+		const backoffErrors = backoffAndAnnounce.mock.calls.map(([, error]) => (error as Error | undefined)?.message)
+		expect(backoffErrors).toEqual(["stop: task aborted"])
+		const [firstRow] = apiReqStartedRows(task)
+		expect(firstRow?.cancelReason).toBe("streaming_failed")
+		expect(firstRow?.streamingFailedMessage).toContain("Model switched")
+	})
+
+	it("does not restart a request that is not waiting for its first chunk", async () => {
+		const { task } = await createLoopTask()
+		task.currentRequestAbortController = new AbortController()
+		task.isWaitingForFirstChunk = false
+
+		expect(task.restartRequestForModelSwitch()).toBe(false)
+		expect(task.currentRequestAbortController.signal.aborted).toBe(false)
+	})
+
 	it("forces a context compression after 25 consecutive failed attempts", async () => {
 		const { task, createMessage, stopLoop, run } = await createLoopTask()
 		const condenseContext = vi.spyOn(task, "condenseContext").mockResolvedValue(undefined)
