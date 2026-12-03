@@ -91,3 +91,8 @@ fleet/*.bak-*
 
 # Live cluster operational scripts and combo backups
 /omniroute/
+
+# Local captures and scratch bundles (HAR files carry session cookies)
+*.har
+/menagerie-granite-workflow-spec/
+/menagerie-granite-workflow-spec.zip

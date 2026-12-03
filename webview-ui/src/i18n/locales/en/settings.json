@@ -848,6 +848,25 @@
 		"enable": {
 			"label": "Enable automatic checkpoints",
 			"description": "When enabled, Menagerie will automatically create checkpoints during task execution, making it easy to review changes or revert to earlier states. <0>Learn more</0>"
+		},
+		"storage": {
+			"title": "Storage",
+			"description": "Checkpoints and old tasks can take up a lot of disk space. Previewing shows what would be removed and how much space it frees. Running and delegated tasks are never touched.",
+			"measuring": "Measuring storage…",
+			"usage": "{{total}} used by {{count}} tasks, {{checkpoints}} of it in checkpoints.",
+			"modeCheckpoints": "Remove checkpoints only (keep task history and messages)",
+			"modeTasks": "Delete whole tasks, including history, messages and checkpoints",
+			"olderThanDays": "Older than (days)",
+			"keepRecent": "Always keep most recent",
+			"preview": "Preview",
+			"confirmCheckpoints": "Remove checkpoints from {{count}} tasks ({{size}})",
+			"confirmTasks": "Delete {{count}} tasks ({{size}})",
+			"nothingToPrune": "Nothing matches these filters.",
+			"planSummary": "{{count}} tasks, {{size}} to free:",
+			"andMore": "…and {{count}} more",
+			"protected": "{{count}} running or delegated tasks were skipped.",
+			"pruned": "Freed {{size}}.",
+			"failed": "{{count}} tasks could not be removed."
 		}
 	},
 	"notifications": {

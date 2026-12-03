@@ -1,4 +1,5 @@
 import * as path from "path"
+import * as fs from "fs/promises"
 import * as vscode from "vscode"
 import os from "os"
 import crypto from "crypto"
@@ -65,7 +66,11 @@ import { CloudService } from "@roo-code/cloud"
 
 // api
 import { ApiHandler, ApiHandlerCreateMessageMetadata, buildApiHandler } from "../../api"
-import { withOmniRouteTier, isLockedToOmniRouteTier1 } from "../../api/providers/omniroute"
+import {
+	withOmniRouteTier,
+	isLockedToOmniRouteTier1,
+	applyOmniRouteTierToModel,
+} from "../../api/providers/omniroute"
 import {
 	resolveTenacityPolicy,
 	tenacityExtraRetries,
@@ -126,6 +131,16 @@ import { NativeToolCallParser } from "../assistant-message/NativeToolCallParser"
 import { manageContext, willManageContext, estimateTokenCount } from "../context-management"
 import { computeServableInputBudget } from "./servableBudget"
 import { convergentReduction, type ConvergentReductionResult } from "./convergentReduction"
+import {
+	CONTEXT_RECOVERY_TENACITY_CAP,
+	buildSessionRescueHistory,
+	historyHasImages,
+	listTier1RouteWindows,
+	madeRecoveryProgress,
+	pickEscalationRoute,
+	stripImagesFromHistory,
+	type ContextRescueStage,
+} from "./contextRescue"
 import { resolveRecoveryHandler, type RecoveryHandlerCandidate } from "./recoveryHandlerResolver"
 import {
 	classifyRecoveryOutcome,
@@ -312,6 +327,12 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		context_recovery: 0,
 		output_token_limit: 0,
 	}
+	/** Context-recovery failsafe steps already tried in the current overflow episode. */
+	private contextRescueStagesUsed = new Set<ContextRescueStage>()
+	/** Irreducible-core size from the previous non-recoverable pass, for the no-progress breaker. */
+	private lastIrreducibleContextTokens?: number
+	/** Paths of images the strip step saved to disk, reported again by a later session rescue. */
+	private contextRescueSavedImagePaths: string[] = []
 	/**
 	 * Resilient Context Recovery (Req 6.1–6.6). One `RecoveryAttemptTelemetry` per recovery
 	 * attempt during `handleContextWindowExceededError`, accumulated across attempts for this
@@ -3187,22 +3208,39 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 	public async tenacityAllowsRetry(kind: TenacityKind, legacyLimit = 0): Promise<boolean> {
 		if (this.abort || this.abandoned) return false
 		const policy = this.getTenacityPolicy()
-		const extra = tenacityExtraRetries(policy, legacyLimit)
+		let extra = tenacityExtraRetries(policy, legacyLimit)
+		// Failsafe: repeating an identical context recovery cannot help, so even unlimited mode is capped.
+		if (kind === "context_recovery" && policy.mode !== "off") {
+			extra = Math.min(extra ?? CONTEXT_RECOVERY_TENACITY_CAP, CONTEXT_RECOVERY_TENACITY_CAP)
+		}
 		if (extra !== undefined && this.tenacityCounters[kind] >= extra) return false
 		this.tenacityCounters[kind]++
 		const of = extra === undefined ? "unlimited" : String(extra)
-		await this.say(
-			"text",
-			`Tenacity: retry ${this.tenacityCounters[kind]} of ${of} (${kind})`,
-			undefined,
-			false,
-			undefined,
-			undefined,
-			{
-				isNonInteractive: true,
-			},
-		).catch(() => {})
+		await this.announceTenacityRetry(kind, `Tenacity: retry ${this.tenacityCounters[kind]} of ${of} (${kind})`)
 		return true
+	}
+	/**
+	 * Shows a Tenacity retry status. When the newest chat message is the status line for the same
+	 * kind, it is updated in place instead of appending another message per retry.
+	 */
+	private async announceTenacityRetry(kind: TenacityKind, text: string): Promise<void> {
+		const last = this.clineMessages.at(-1)
+		const isSameStatusLine =
+			last?.type === "say" &&
+			last.say === "text" &&
+			!last.partial &&
+			typeof last.text === "string" &&
+			last.text.startsWith("Tenacity: retry ") &&
+			last.text.endsWith(`(${kind})`)
+		if (last && isSameStatusLine) {
+			last.text = text
+			await this.saveClineMessages().catch(() => {})
+			await this.updateClineMessage(last).catch(() => {})
+			return
+		}
+		await this.say("text", text, undefined, false, undefined, undefined, { isNonInteractive: true }).catch(
+			() => {},
+		)
 	}
 
 	/** Resets Tenacity counters (all kinds when none given) after real progress. */
@@ -4554,6 +4592,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 					this.consecutiveNoAssistantMessagesCount = 0
 					this.parallelWorkerApiFailures = 0
 					this.resetTenacityCounters("context_recovery", "output_token_limit")
+					this.resetContextRescueEpisode()
 					// Display grounding sources to the user if they exist
 					if (pendingGroundingSources.length > 0) {
 						const citationLinks = pendingGroundingSources.map((source, i) => `[${i + 1}](${source.url})`)
@@ -5221,6 +5260,129 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		)
 	}
 
+	/** Clears the failsafe ladder after a request succeeds. A model escalation is kept for the task. */
+	private resetContextRescueEpisode(): void {
+		this.contextRescueStagesUsed.clear()
+		this.lastIrreducibleContextTokens = undefined
+	}
+	private async contextRescueDir(): Promise<string> {
+		const dir = path.join(await getTaskDirectoryPath(this.globalStoragePath, this.taskId), "context-rescue")
+		await fs.mkdir(dir, { recursive: true })
+		return dir
+	}
+	private async announceContextRescue(text: string): Promise<void> {
+		await this.say("text", text, undefined, false, undefined, undefined, { isNonInteractive: true }).catch(
+			() => {},
+		)
+	}
+	/**
+	 * Context-recovery failsafe: after a non-recoverable reduction, tries the next untried step of
+	 * the ladder (strip images → forced condense → session rescue → larger tier-1 model). Returns the
+	 * step that changed something, or `undefined` when every step is used or none applies.
+	 */
+	private async runNextContextRescueStage(terminalError: TerminalContextError): Promise<ContextRescueStage | undefined> {
+		const tryStage = async (stage: ContextRescueStage, run: () => Promise<boolean>): Promise<boolean> => {
+			if (this.contextRescueStagesUsed.has(stage) || this.abort || this.abandoned) return false
+			this.contextRescueStagesUsed.add(stage)
+			try {
+				return await run()
+			} catch (error) {
+				console.warn(`[Task#${this.taskId}] Context rescue step ${stage} failed: ${String(error)}`)
+				return false
+			}
+		}
+		if (await tryStage("strip_images", () => this.rescueStripImages())) return "strip_images"
+		if (
+			await tryStage("force_condense", async () => {
+				const before = this.apiConversationHistory
+				await this.condenseContext()
+				return this.apiConversationHistory !== before
+			})
+		) {
+			return "force_condense"
+		}
+		if (await tryStage("session_rescue", () => this.rescueSession(terminalError))) return "session_rescue"
+		if (await tryStage("escalate_model", () => this.rescueEscalateModel(terminalError))) return "escalate_model"
+		return undefined
+	}
+	private async rescueStripImages(): Promise<boolean> {
+		if (!historyHasImages(this.apiConversationHistory)) return false
+		let dir: string | undefined
+		const result = await stripImagesFromHistory(this.apiConversationHistory, async (image, ordinal) => {
+			if (image.source.type !== "base64") return undefined
+			dir ??= await this.contextRescueDir()
+			const ext = image.source.media_type.split("/")[1] ?? "png"
+			const file = path.join(dir, `image-${Date.now()}-${ordinal}.${ext}`)
+			await fs.writeFile(file, Buffer.from(image.source.data, "base64"))
+			return file
+		})
+		if (result.removed === 0) return false
+		this.contextRescueSavedImagePaths.push(...result.savedPaths)
+		await this.overwriteApiConversationHistory(result.messages)
+		await this.announceContextRescue(
+			`Context recovery: removed ${result.removed} image(s) from the conversation to fit the context window.`,
+		)
+		return true
+	}
+	private async rescueSession(terminalError: TerminalContextError): Promise<boolean> {
+		const history = this.apiConversationHistory
+		let backupPath: string | undefined
+		try {
+			backupPath = path.join(await this.contextRescueDir(), `history-${Date.now()}.json`)
+			await fs.writeFile(backupPath, JSON.stringify(history))
+		} catch (error) {
+			console.warn(`[Task#${this.taskId}] Could not back up history before session rescue: ${String(error)}`)
+			backupPath = undefined
+		}
+		const rescued = buildSessionRescueHistory({
+			messages: history,
+			backupPath,
+			savedImagePaths: this.contextRescueSavedImagePaths,
+			irreducibleTokens: terminalError.irreducibleTokens,
+			budget: terminalError.budget,
+		})
+		await this.overwriteApiConversationHistory(rescued)
+		await this.announceContextRescue(
+			"Context recovery: the conversation could not be reduced to fit, so the working context was reset " +
+				"to the original task plus a progress note." +
+				(backupPath ? ` The previous conversation was saved to ${backupPath}.` : ""),
+		)
+		return true
+	}
+	/**
+	 * Switches this task (not the saved profile or mode) to a tier-1 OmniRoute route with a larger
+	 * context window. Only runs while locked to `pool/tier1/*`, and the new route stays in tier 1.
+	 * The escalation lasts for the rest of the task.
+	 */
+	private async rescueEscalateModel(terminalError: TerminalContextError): Promise<boolean> {
+		const configuration = this.apiConfiguration
+		if (!isLockedToOmniRouteTier1(configuration)) return false
+		const modelId = getModelId(configuration)
+		if (!modelId) return false
+		const currentRoute = applyOmniRouteTierToModel(modelId, configuration.omniRouteTier)
+		const model = this.api.getModel()
+		const outputReserve =
+			getModelMaxOutputTokens({ modelId: model.id, model: model.info, settings: configuration }) ?? 0
+		const nextRoute = pickEscalationRoute({
+			currentRoute,
+			currentWindow: model.info.contextWindow,
+			requiredInputTokens: terminalError.irreducibleTokens,
+			outputReserve: outputReserve > 0 ? outputReserve : 0,
+			candidates: listTier1RouteWindows(configuration.openAiBaseUrl),
+		})
+		if (!nextRoute) return false
+		this.updateApiConfiguration({ ...configuration, openAiModelId: nextRoute })
+		if (!isLockedToOmniRouteTier1(this.apiConfiguration)) {
+			// Never leave tier 1: restore the original configuration.
+			this.updateApiConfiguration(configuration)
+			return false
+		}
+		await this.announceContextRescue(
+			`Context recovery: switched this task from ${currentRoute} to ${nextRoute} ` +
+				`(${this.api.getModel().info.contextWindow} token window) for the rest of the task.`,
+		)
+		return true
+	}
 	private async handleContextWindowExceededError(requestModelInfo: ModelInfo): Promise<RetryDecision> {
 		const state = await this.providerRef.deref()?.getState()
 		const { profileThresholds = {} } = state ?? {}
@@ -6105,11 +6267,26 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 				}
 
 				// If it's a context window error and we haven't exceeded max retries for this error type
-				if (
+				const contextRecoveryAllowed =
 					isContextWindowExceededError &&
 					(retryAttempt < MAX_CONTEXT_WINDOW_RETRIES ||
 						(await this.tenacityAllowsRetry("context_recovery", MAX_CONTEXT_WINDOW_RETRIES)))
+				if (
+					isContextWindowExceededError &&
+					!contextRecoveryAllowed &&
+					this.getTenacityPolicy().mode !== "off"
 				) {
+					// Failsafe: Tenacity has spent its context-recovery cap. Stop here instead of handing the
+					// overflow to the generic API retry path, which retries without limit on tier1.
+					const message =
+						"Context-window overflow persisted after every recovery step and the context-recovery retry cap."
+					if (this.parallelWorker) {
+						await this.failParallelWorker(message)
+						return
+					}
+					throw Object.assign(new Error(message), { classification: CONTEXT_OVERFLOW_NON_RECOVERABLE })
+				}
+				if (contextRecoveryAllowed) {
 					console.warn(
 						`[Task#${this.taskId}] Context window exceeded for model ${this.api.getModel().id}. ` +
 							`Retry attempt ${retryAttempt + 1}/${MAX_CONTEXT_WINDOW_RETRIES}. ` +
@@ -6120,9 +6297,30 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 					// Resilient Context Recovery (Req 5.1–5.5): a non-recoverable outcome stops the retry
 					// loop instead of recursing forever. convergentReduction could not bring the irreducible
 					// core under the Servable_Input_Budget, so recovery is terminal.
+					if (!recoveryDecision.retry && recoveryDecision.terminalError) {
+						// Failsafe ladder: each untried step changes the input, so it is worth one more request.
+						const rescueStage = await this.runNextContextRescueStage(recoveryDecision.terminalError)
+						if (this.abort) {
+							throw new Error(
+								`[Task#attemptApiRequest] task ${this.taskId}.${this.instanceId} aborted during retry`,
+							)
+						}
+						if (rescueStage) {
+							this.lastIrreducibleContextTokens = undefined
+							yield* this.attemptApiRequest(retryAttempt + 1, retryOptions)
+							return
+						}
+					}
+					// No-progress breaker: once the ladder is spent, a plain retry is allowed only while
+					// each pass still shrinks the irreducible core.
+					const previousIrreducible = this.lastIrreducibleContextTokens
+					if (recoveryDecision.terminalError) {
+						this.lastIrreducibleContextTokens = recoveryDecision.terminalError.irreducibleTokens
+					}
 					if (
 						!recoveryDecision.retry &&
 						recoveryDecision.terminalError &&
+						madeRecoveryProgress(previousIrreducible, recoveryDecision.terminalError.irreducibleTokens) &&
 						(await this.tenacityAllowsRetry("context_recovery"))
 					) {
 						// Tenacity: retry the recovery (each pass reduces further) with backoff instead of giving up.

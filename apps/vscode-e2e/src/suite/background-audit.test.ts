@@ -216,7 +216,7 @@ suite("Background subtasks and worker audit (live extension host)", function () 
 					const lastTool = [...body.messages].reverse().find((message) => message.role === "tool")
 					log("parent final turn: attempt_completion", {
 						previousToolResult: text(lastTool?.content).slice(0, 300),
-						lastUser: last.split("<environment_details>")[0].slice(0, 300),
+						lastUser: (last.split("<environment_details>")[0] ?? "").slice(0, 300),
 					})
 					reply(response, body.model, [complete("Background batch handled", "parent_done")])
 					return

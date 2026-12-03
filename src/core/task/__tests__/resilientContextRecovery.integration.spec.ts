@@ -482,6 +482,12 @@ describe("resilient context recovery — recovery threading (9.1)", () => {
 
 import { checkContextWindowExceededError } from "../../context/context-management/context-error-handling"
 import { CONTEXT_OVERFLOW_NON_RECOVERABLE } from "../contextRecoveryClassifier"
+import { CONTEXT_RESCUE_LADDER } from "../contextRescue"
+
+/** Marks every failsafe step as already tried, so the terminal branch itself is under test. */
+function exhaustContextRescueLadder(task: Task): void {
+	task["contextRescueStagesUsed"] = new Set(CONTEXT_RESCUE_LADDER)
+}
 
 /**
  * A terminal transcript: the irreducible core (first + two newest visible) counts
@@ -611,6 +617,7 @@ describe("resilient context recovery — terminal self-fail short-circuit (9.2)"
 				parallelWorker: true,
 			})
 
+			exhaustContextRescueLadder(task)
 			// Sanity: the error the faked stream throws IS a context-window error, so the branch runs.
 			expect(checkContextWindowExceededError(contextWindowError())).toBe(true)
 
@@ -639,6 +646,7 @@ describe("resilient context recovery — terminal self-fail short-circuit (9.2)"
 				parallelWorker: false,
 			})
 
+			exhaustContextRescueLadder(task)
 			// The non-worker path throws the classified terminal error (auto-retry stops recursing).
 			await expect(
 				driveAttemptApiRequest(task, failingModel, streamThenThrow(contextWindowError())),
@@ -652,6 +660,31 @@ describe("resilient context recovery — terminal self-fail short-circuit (9.2)"
 			expect(
 				(taskApi as unknown as { createMessage: ReturnType<typeof vi.fn> }).createMessage,
 			).toHaveBeenCalledTimes(1)
+		})
+	})
+	describe("failsafe ladder (context rescue)", () => {
+		it("rescues the session before giving up, with a bounded number of API attempts", async () => {
+			const { task, taskApi, failParallelWorkerSpy, overwriteSpy } = createHarness({
+				taskModel: failingModel,
+				contextTokens: 150_000,
+				history: history(),
+				parallelWorker: true,
+			})
+			vi.spyOn(task, "condenseContext").mockResolvedValue(undefined)
+			await driveAttemptApiRequest(task, failingModel, streamThenThrow(contextWindowError())).catch(() => {})
+			expect(task["contextRescueStagesUsed"].has("session_rescue")).toBe(true)
+			// The rescued history is a single text-only user message.
+			const rescuedWrite = overwriteSpy.mock.calls.find(
+				(call: unknown[]) => Array.isArray(call[0]) && (call[0] as ApiMessage[]).length === 1,
+			)
+			expect(rescuedWrite).toBeDefined()
+			expect(JSON.stringify(rescuedWrite![0])).toContain("[Session rescue]")
+			// The mock overflows on every request, even after the rescue. The run still ends: at most
+			// 4 context-window attempts (MAX_CONTEXT_WINDOW_RETRIES + 1) plus the 8-attempt worker API cap.
+			const createMessage = (taskApi as unknown as { createMessage: ReturnType<typeof vi.fn> }).createMessage
+			expect(createMessage.mock.calls.length).toBeGreaterThan(1)
+			expect(createMessage.mock.calls.length).toBeLessThanOrEqual(12)
+			expect(failParallelWorkerSpy.mock.calls.length).toBeLessThanOrEqual(1)
 		})
 	})
 })

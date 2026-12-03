@@ -100,6 +100,30 @@ export class WorkspaceAPI {
 		return emitter.event(listener)
 	}
 
+	/**
+	 * Return the workspace folder that contains the given uri or fs path,
+	 * falling back to the first workspace folder. Used by the runtime to
+	 * resolve a file to its containing folder (e.g. per-folder config,
+	 * worktree resolution).
+	 */
+	getWorkspaceFolder(uriOrPath: Uri | string): WorkspaceFolder | undefined {
+		if (!this.workspaceFolders || this.workspaceFolders.length === 0) {
+			return undefined
+		}
+		const fsPath =
+			typeof uriOrPath === "string" ? uriOrPath : (uriOrPath.fsPath ?? uriOrPath.toString())
+		const folder = this.workspaceFolders.find(
+			(f) => fsPath === f.uri.fsPath || fsPath.startsWith(f.uri.fsPath),
+		)
+		return folder ?? this.workspaceFolders[0]
+	}
+
+	onDidSaveTextDocument(_listener: (event: TextDocument) => void): Disposable {
+		// No text documents are edited by users in CLI/headless mode; the
+		// runtime edits files directly. Inert listener.
+		return { dispose: () => {} }
+	}
+
 	onDidChangeTextDocument(listener: (event: TextDocumentChangeEvent) => void): Disposable {
 		return this._onDidChangeTextDocument.event(listener)
 	}

@@ -395,7 +395,11 @@ describe("OpenAiHandler", () => {
 			expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ model: "pool/tier3/planner" }), {})
 		})
 		it("keeps the mode's route when no cost tier is set or the profile is not OmniRoute", async () => {
-			const unset = new OpenAiHandler({ ...mockOptions, openAiIsOmniRoute: true, openAiModelId: "hybrid/planner" })
+			const unset = new OpenAiHandler({
+				...mockOptions,
+				openAiIsOmniRoute: true,
+				openAiModelId: "hybrid/planner",
+			})
 			await collectStream(unset.createMessage(systemPrompt, messages))
 			expect(mockCreate).toHaveBeenLastCalledWith(expect.objectContaining({ model: "hybrid/planner" }), {})
 			const plain = new OpenAiHandler({
@@ -489,9 +493,7 @@ describe("OpenAiHandler", () => {
 					openAiModelId: "hybrid/code",
 				})
 
-				await collectStream(
-					omniRouteHandler.createMessage(systemPrompt, messages, { taskId: "t" }),
-				)
+				await collectStream(omniRouteHandler.createMessage(systemPrompt, messages, { taskId: "t" }))
 
 				expect(mockCreate.mock.calls[0][0]).not.toHaveProperty("user")
 			})
@@ -1300,6 +1302,38 @@ describe("OpenAiHandler", () => {
 			expect(omniRoute.getModel().info.preserveReasoning).toBe(false)
 		})
 
+		it("enables prompt caching for OmniRoute profiles unless custom model info sets it", () => {
+			const omniRoute = new OpenAiHandler({ ...mockOptions, openAiIsOmniRoute: true })
+			expect(omniRoute.getModel().info.supportsPromptCache).toBe(true)
+			expect(openAiModelInfoSaneDefaults.supportsPromptCache).toBe(false)
+			const explicitOff = new OpenAiHandler({
+				...mockOptions,
+				openAiIsOmniRoute: true,
+				openAiCustomModelInfo: { ...openAiModelInfoSaneDefaults, supportsPromptCache: false },
+			})
+			expect(explicitOff.getModel().info.supportsPromptCache).toBe(false)
+			const plain = new OpenAiHandler({ ...mockOptions, openAiIsOmniRoute: false })
+			expect(plain.getModel().info.supportsPromptCache).toBe(false)
+		})
+		it("reports OpenAI-style prompt_tokens_details cache hits and Anthropic-style fields", () => {
+			const handler = new OpenAiHandler(mockOptions)
+			const process = (usage: unknown) =>
+				(handler as unknown as { processUsageMetrics(u: unknown): Record<string, unknown> })[
+					"processUsageMetrics"
+				](usage)
+			expect(
+				process({ prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 80 } }),
+			).toMatchObject({ inputTokens: 100, cacheReadTokens: 80, cacheWriteTokens: undefined })
+			expect(
+				process({
+					prompt_tokens: 10,
+					completion_tokens: 1,
+					cache_read_input_tokens: 7,
+					cache_creation_input_tokens: 3,
+				}),
+			).toMatchObject({ cacheReadTokens: 7, cacheWriteTokens: 3 })
+			expect(process({ prompt_tokens: 1, completion_tokens: 1 })).toMatchObject({ cacheReadTokens: undefined })
+		})
 		it.each([false, undefined])(
 			"leaves preserveReasoning unset for non-OmniRoute profiles (openAiIsOmniRoute=%s)",
 			(openAiIsOmniRoute) => {
