@@ -77,6 +77,7 @@ vi.mock("../../task/Task", () => ({
 			emit: vi.fn(),
 			parentTask: options.parentTask,
 			updateApiConfiguration: vi.fn(),
+			restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			setTaskApiConfigName: vi.fn(),
 			_taskApiConfigName: options.historyItem?.apiConfigName,
 			taskApiConfigName: options.historyItem?.apiConfigName,
@@ -339,6 +340,7 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 				clineMessages: [],
 				apiConversationHistory: [],
 				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			}
 
 			// Add task to provider stack
@@ -400,6 +402,7 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 				clineMessages: [],
 				apiConversationHistory: [],
 				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			}
 
 			// Add task to provider stack
@@ -458,6 +461,7 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 				clineMessages: [],
 				apiConversationHistory: [],
 				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			}
 
 			await provider.addClineToStack(mockTask as any)
@@ -742,6 +746,7 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 				clineMessages: [],
 				apiConversationHistory: [],
 				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			}
 
 			// Populate the store so persistStickyProviderProfileToCurrentTask finds the task
@@ -805,6 +810,7 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 				clineMessages: [],
 				apiConversationHistory: [],
 				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			}
 
 			// Create task 2 with profile B
@@ -819,6 +825,7 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 				clineMessages: [],
 				apiConversationHistory: [],
 				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			}
 
 			// Add task 1 to stack
@@ -906,6 +913,7 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 				clineMessages: [],
 				apiConversationHistory: [],
 				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 			}
 
 			// Add task to provider stack

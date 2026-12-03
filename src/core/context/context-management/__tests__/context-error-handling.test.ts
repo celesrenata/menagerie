@@ -102,6 +102,16 @@ describe("checkContextWindowExceededError", () => {
 			expect(checkContextWindowExceededError(error)).toBe(true)
 		})
 
+		it("should detect OmniRoute input-limit gate errors", () => {
+			const error = {
+				status: 400,
+				message:
+					"400 [400] Input exceeds maximum input tokens for vllm/granite-4.2-8b: estimated 77517 input tokens, " +
+					"max input 65536. Reduce the prompt or route to a model with a larger input limit.",
+			}
+			expect(checkContextWindowExceededError(error)).toBe(true)
+		})
+
 		it("should not detect non-context 400 errors", () => {
 			const error = {
 				status: 400,

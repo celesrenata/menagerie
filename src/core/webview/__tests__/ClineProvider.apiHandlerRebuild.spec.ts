@@ -116,6 +116,7 @@ vi.mock("../../task/Task", () => ({
 			updateApiConfiguration: vi.fn().mockImplementation(function (this: any, newConfig: any) {
 				this.apiConfiguration = newConfig
 			}),
+			restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
 		}
 		// Define apiConfiguration as a property so tests can read it
 		Object.defineProperty(mockTask, "apiConfiguration", {
@@ -692,6 +693,44 @@ describe("ClineProvider - API Handler Rebuild Guard", () => {
 			// And task.apiConfiguration synced
 			expect((mockTask as any).apiConfiguration.apiProvider).toBe("anthropic")
 			expect((mockTask as any).apiConfiguration.apiModelId).toBe("claude-3-5-sonnet-20241022")
+		})
+
+		test("restarts the in-flight request when the switch changes the model", async () => {
+			const mockTask = new Task({
+				...defaultTaskOptions,
+				apiConfiguration: { apiProvider: providerIdentifiers.openai, openAiModelId: "hybrid/code" },
+			})
+			await provider.addClineToStack(mockTask)
+			provider.providerSettingsManager.activateProfile = vi.fn().mockResolvedValue({
+				name: "local-code",
+				id: "local-code-id",
+				apiProvider: providerIdentifiers.openai,
+				openAiModelId: "local/code",
+			})
+
+			await provider.activateProviderProfile({ name: "local-code" })
+
+			expect(mockTask.restartRequestForModelSwitch).toHaveBeenCalledTimes(1)
+		})
+
+		test("does not restart the in-flight request when only non-model settings change", async () => {
+			const mockTask = new Task({
+				...defaultTaskOptions,
+				apiConfiguration: { apiProvider: providerIdentifiers.openai, openAiModelId: "hybrid/code" },
+			})
+			await provider.addClineToStack(mockTask)
+			provider.providerSettingsManager.activateProfile = vi.fn().mockResolvedValue({
+				name: "hybrid-code",
+				id: "hybrid-code-id",
+				apiProvider: providerIdentifiers.openai,
+				openAiModelId: "hybrid/code",
+				modelTemperature: 0.9,
+			})
+
+			await provider.activateProviderProfile({ name: "hybrid-code" })
+
+			expect(mockTask.updateApiConfiguration).toHaveBeenCalled()
+			expect(mockTask.restartRequestForModelSwitch).not.toHaveBeenCalled()
 		})
 
 		test("applies the live global OmniRoute tier when switching onto a saved OmniRoute profile", async () => {
