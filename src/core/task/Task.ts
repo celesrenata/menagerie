@@ -623,6 +623,8 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 
 	// Streaming
 	isWaitingForFirstChunk = false
+	/** Set by {@link restartRequestForModelSwitch}; the request loop reissues the request on the new model. */
+	private pendingModelSwitchRestart = false
 	isStreaming = false
 	currentStreamingContentIndex = 0
 	currentStreamingDidCheckpoint = false
@@ -2117,6 +2119,23 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		// Update the configuration and rebuild the API handler
 		this.apiConfiguration = newApiConfiguration
 		this.api = buildApiHandler(this.apiConfiguration)
+	}
+
+	/**
+	 * After a model switch, cancels the in-flight request so the request loop reissues it on the
+	 * new handler. Only acts while the request is still waiting for its first chunk: nothing has
+	 * streamed and no tool has run, so the reissue is safe. A request that is already streaming
+	 * finishes on the old model and the next request uses the new one.
+	 *
+	 * @returns true when a restart was triggered
+	 */
+	public restartRequestForModelSwitch(): boolean {
+		if (this.abort || !this.isWaitingForFirstChunk || !this.currentRequestAbortController) {
+			return false
+		}
+		this.pendingModelSwitchRestart = true
+		this.currentRequestAbortController.abort()
+		return true
 	}
 
 	/**
@@ -4317,6 +4336,23 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 						void stream.return(undefined).catch(() => {})
 					}
 
+					const restartForModelSwitch = this.pendingModelSwitchRestart
+					this.pendingModelSwitchRestart = false
+					if (restartForModelSwitch && !this.abort && !this.abandoned) {
+						// The user switched models before the first chunk arrived: reissue the same
+						// request on the new handler right away, without backoff or a retry count.
+						await abortStream(
+							"streaming_failed",
+							`Model switched to ${this.api.getModel().id}; restarting the request.`,
+						)
+						stack.push({
+							userContent: currentUserContent,
+							includeFileDetails: false,
+							retryAttempt: 0,
+						})
+						continue
+					}
+
 					// Abandoned happens when extension is no longer waiting for the
 					// Cline instance to finish aborting (error is thrown here when
 					// any function in the for loop throws due to this.abort).
@@ -6207,6 +6243,14 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 				}
 
 				this.isWaitingForFirstChunk = false
+				if (this.pendingModelSwitchRestart && !this.abort) {
+					// Model switch: not a failure. Skip backoff and failure counting; the request
+					// loop reissues the same request on the new handler.
+					this.currentRequestAbortController = undefined
+					this.releaseGenerationLease()
+					void iterator.return?.(undefined)?.catch(() => {})
+					throw new Error("Request restarted after a model switch")
+				}
 				const isContextWindowExceededError = checkContextWindowExceededError(error)
 
 				if (!isContextWindowExceededError) {

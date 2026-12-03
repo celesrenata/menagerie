@@ -33,6 +33,8 @@ function checkIsOpenRouterContextWindowError(error: unknown): boolean {
 			/\btoo\s*many\s*tokens?\b/i,
 			// Self-hosted granite4 engine (via OmniRoute): "prompt is 73999 tokens; the context is 73728"
 			/\bprompt\s+is\s+\d+\s+tokens?\b.*\bcontext\s+is\s+\d+/i,
+			// OmniRoute input-limit gate: "Input exceeds maximum input tokens for vllm/granite-4.2-8b: ..."
+			/\bexceeds\s+maximum\s+input\s+tokens?\b/i,
 		] as const
 
 		return (
