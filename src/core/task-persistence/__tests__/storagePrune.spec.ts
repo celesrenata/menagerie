@@ -69,7 +69,7 @@ describe("storagePrune", () => {
 			item("old2", 50),
 			item("fresh", 1),
 			item("live", 90),
-			item("running", 90, { status: "active" }),
+			item("running", 1, { status: "active" }),
 		]
 		const plan = await planStoragePrune({
 			...baseInput(),
@@ -83,6 +83,26 @@ describe("storagePrune", () => {
 		expect(plan.entries.map((e) => e.taskId)).toEqual(["old2"])
 		expect(plan.protectedCount).toBe(2)
 		expect(plan.bytesToFree).toBeGreaterThanOrEqual(8192)
+	})
+
+	it("does not let a stale active/delegated status pin an old tree", async () => {
+		for (const id of ["root", "staleChild", "recentRoot"]) {
+			await makeTask(id, 1024)
+		}
+		const items = [
+			item("root", 40, { childIds: ["staleChild"] }),
+			item("staleChild", 35, { parentTaskId: "root", status: "active" }),
+			item("recentRoot", 5, { status: "delegated" }),
+		]
+		const plan = await planStoragePrune({
+			...baseInput(),
+			historyItems: items,
+			mode: "tasks",
+			olderThanDays: 10,
+			keepRecent: 0,
+		})
+		expect(plan.entries.map((e) => e.taskId)).toEqual(["root"])
+		expect(plan.protectedCount).toBe(1)
 	})
 
 	it("checkpoints mode includes orphan directories using mtime", async () => {
@@ -127,7 +147,7 @@ describe("storagePrune", () => {
 			item("root", 60, { childIds: ["child"] }),
 			item("child", 60, { parentTaskId: "root" }),
 			item("root2", 60, { childIds: ["child2"] }),
-			item("child2", 60, { parentTaskId: "root2", status: "active" }),
+			item("child2", 1, { parentTaskId: "root2", status: "active" }),
 		]
 		const plan = await planStoragePrune({
 			...baseInput(),

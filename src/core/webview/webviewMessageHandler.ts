@@ -1038,6 +1038,12 @@ export const webviewMessageHandler = async (
 					),
 				)
 			break
+		case "getStorageUsage":
+			await provider.handleStorageRequest(undefined)
+			break
+		case "pruneStorage":
+			await provider.handleStorageRequest(message.storagePrune)
+			break
 		case "deleteMultipleTasksWithIds": {
 			const ids = message.ids
 

@@ -9,6 +9,7 @@ import { SetCachedStateField } from "./types"
 import { SectionHeader } from "./SectionHeader"
 import { Section } from "./Section"
 import { SearchableSetting } from "./SearchableSetting"
+import { StoragePrunePanel } from "./StoragePrunePanel"
 import {
 	DEFAULT_CHECKPOINT_TIMEOUT_SECONDS,
 	MAX_CHECKPOINT_TIMEOUT_SECONDS,
@@ -85,6 +86,7 @@ export const CheckpointSettings = ({
 						</div>
 					</SearchableSetting>
 				)}
+				<StoragePrunePanel />
 			</Section>
 		</div>
 	)
