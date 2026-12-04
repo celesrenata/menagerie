@@ -444,6 +444,36 @@ describe("Task stream first-chunk and idle timeouts", () => {
 		expect(firstRow?.streamingFailedMessage).toContain("Model switched")
 	})
 
+	it("re-derives the model-info snapshot when the model changes between retries", async () => {
+		const { task, createMessage, backoffAndAnnounce, stopLoop, run } = await createLoopTask()
+		const getSystemPrompt = vi.mocked(getTaskTestAccess(task).getSystemPrompt)
+		const firstModelInfo = task.api.getModel().info
+		createMessage.mockImplementationOnce(() => failingStream({ status: 503, message: "service unavailable" }))
+		backoffAndAnnounce.mockImplementationOnce(async () => {
+			// Escalation (or a user switch) lands while the failed request backs off.
+			task.updateApiConfiguration({ ...mockApiConfig, apiModelId: "claude-3-haiku-20240307" })
+			vi.spyOn(task.api, "createMessage").mockImplementation(() => stopLoop())
+		})
+
+		await run()
+
+		expect(getSystemPrompt.mock.calls[0]?.[1]).toBe(firstModelInfo)
+		// The retry measured against the new model, not the pre-switch snapshot.
+		expect(getSystemPrompt.mock.calls[1]?.[1]).toBe(stubModelInfo)
+	})
+
+	it("keeps the model-info snapshot across retries when the model is unchanged", async () => {
+		const { task, createMessage, stopLoop, run } = await createLoopTask()
+		const getSystemPrompt = vi.mocked(getTaskTestAccess(task).getSystemPrompt)
+		createMessage
+			.mockImplementationOnce(() => failingStream({ status: 503, message: "service unavailable" }))
+			.mockImplementationOnce(() => stopLoop())
+
+		await run()
+
+		expect(getSystemPrompt.mock.calls[1]?.[1]).toBe(getSystemPrompt.mock.calls[0]?.[1])
+	})
+
 	it("does not restart a request that is not waiting for its first chunk", async () => {
 		const { task } = await createLoopTask()
 		task.currentRequestAbortController = new AbortController()

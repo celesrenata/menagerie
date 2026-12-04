@@ -5853,7 +5853,13 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		// model-specific tool policy or `preserveReasoning` mid-request. When the
 		// caller threaded a snapshot its options object is forwarded unchanged —
 		// same reference, and never mutated.
-		const retryOptions = options.requestModelInfo === undefined ? { ...options, requestModelInfo } : options
+		const sameModelRetryOptions =
+			options.requestModelInfo === undefined ? { ...options, requestModelInfo } : options
+		// A model switch or context-recovery escalation swaps `this.api` mid-request. The snapshot then
+		// describes the old model (its window drives the condense threshold), so retries re-derive it.
+		const requestApi = this.api
+		const nextRetryOptions = () =>
+			this.api === requestApi ? sameModelRetryOptions : { ...options, requestModelInfo: undefined }
 		const systemPrompt = await this.getSystemPrompt(state, requestModelInfo)
 
 		// A cancellation landing during the rate-limit countdown, the bounded metadata
@@ -6307,7 +6313,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 						}
 						if (rescueStage) {
 							this.lastIrreducibleContextTokens = undefined
-							yield* this.attemptApiRequest(retryAttempt + 1, retryOptions)
+							yield* this.attemptApiRequest(retryAttempt + 1, nextRetryOptions())
 							return
 						}
 					}
@@ -6330,7 +6336,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 								`[Task#attemptApiRequest] task ${this.taskId}.${this.instanceId} aborted during retry`,
 							)
 						}
-						yield* this.attemptApiRequest(retryAttempt + 1, retryOptions)
+						yield* this.attemptApiRequest(retryAttempt + 1, nextRetryOptions())
 						return
 					}
 
@@ -6351,7 +6357,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 					}
 
 					// Retry the request after handling the context window error (converged under budget).
-					yield* this.attemptApiRequest(retryAttempt + 1, retryOptions)
+					yield* this.attemptApiRequest(retryAttempt + 1, nextRetryOptions())
 					return
 				}
 
@@ -6381,7 +6387,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 
 					// Delegate generator output from the recursive call with
 					// incremented retry count.
-					yield* this.attemptApiRequest(retryAttempt + 1, retryOptions)
+					yield* this.attemptApiRequest(retryAttempt + 1, nextRetryOptions())
 
 					return
 				} else {
@@ -6399,7 +6405,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 					await this.say("api_req_retried")
 
 					// Delegate generator output from the recursive call.
-					yield* this.attemptApiRequest(0, retryOptions)
+					yield* this.attemptApiRequest(0, nextRetryOptions())
 					return
 				}
 			}
