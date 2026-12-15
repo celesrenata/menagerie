@@ -63,7 +63,8 @@
 
 ## 执行
 
-可能通过联系项目团队（support@zoocode.dev）
+可能通过在 [GitHub](https://github.com/celesrenata/menagerie/issues)
+上创建 issue 联系项目团队
 来报告辱骂、骚扰或其他不可接受的行为的情况。所有
 投诉将被审查和调查，并将导致被认为
 必要且适合情况的回应。项目团队有

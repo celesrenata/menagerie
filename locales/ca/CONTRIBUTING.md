@@ -1,3 +1,5 @@
+> **Nota:** Aquest document podria estar desactualitzat: consulta el CONTRIBUTING en anglès de l'arrel per a les directrius actuals.
+
 <div align="center">
 <sub>
 

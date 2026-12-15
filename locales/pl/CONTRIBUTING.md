@@ -1,3 +1,5 @@
+> **Uwaga:** ten dokument może być nieaktualny — aktualne wytyczne znajdziesz w angielskim CONTRIBUTING w katalogu głównym.
+
 <div align="center">
 <sub>
 

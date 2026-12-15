@@ -1,3 +1,5 @@
+> **Lưu ý:** README này có thể đã lỗi thời; hãy xem README tiếng Anh ở thư mục gốc để biết thông tin hiện tại về Menagerie.
+
 <p align="center">
           <a href="https://marketplace.visualstudio.com/items?itemName=ZooCodeOrganization.zoo-code"><img src="https://img.shields.io/badge/VS_Code_Marketplace-007ACC?style=flat&logo=visualstudiocode&logoColor=white" alt="VS Code Marketplace"></a>
           <a href="https://x.com/ZooCodeDev"><img src="https://img.shields.io/badge/ZooCode-000000?style=flat&logo=x&logoColor=white" alt="X"></a>

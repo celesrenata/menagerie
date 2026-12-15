@@ -1,3 +1,5 @@
+> **Hinweis:** Diese Datei ist möglicherweise veraltet — maßgeblich ist das englische CONTRIBUTING im Hauptverzeichnis.
+
 <div align="center">
 <sub>
 

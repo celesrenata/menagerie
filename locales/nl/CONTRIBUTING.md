@@ -1,3 +1,5 @@
+> **Opmerking:** dit document is mogelijk verouderd; raadpleeg het Engelse CONTRIBUTING in de root voor de huidige richtlijnen.
+
 <div align="center">
 <sub>
 

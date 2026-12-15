@@ -1,3 +1,5 @@
+> **Remarque :** ce document peut être obsolète ; consultez le CONTRIBUTING en anglais à la racine pour les directives actuelles.
+
 <div align="center">
 <sub>
 

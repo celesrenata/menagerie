@@ -1,3 +1,5 @@
+> **Lưu ý:** tài liệu này có thể đã lỗi thời; hãy xem CONTRIBUTING tiếng Anh ở thư mục gốc để biết hướng dẫn hiện tại.
+
 <div align="center">
 <sub>
 

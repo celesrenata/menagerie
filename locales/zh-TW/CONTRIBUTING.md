@@ -1,3 +1,5 @@
+> **注意：** 本文件可能已過時；當前準則請參閱根目錄下的英文 CONTRIBUTING。
+
 <div align="center">
 <sub>
 

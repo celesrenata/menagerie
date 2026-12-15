@@ -1,3 +1,5 @@
+> **Not:** Bu belge güncel olmayabilir; güncel yönergeler için kök dizindeki İngilizce CONTRIBUTING'e bakın.
+
 <div align="center">
 <sub>
 

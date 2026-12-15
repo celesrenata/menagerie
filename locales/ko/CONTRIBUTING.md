@@ -1,3 +1,5 @@
+> **참고:** 이 문서는 오래되었을 수 있습니다. 최신 가이드라인은 루트의 영어 CONTRIBUTING을 참조하세요.
+
 <div align="center">
 <sub>
 
