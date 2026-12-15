@@ -1,0 +1,123 @@
+{
+  "initiative": "operation-exodus",
+  "phase": "I",
+  "generated": "2026-12-15",
+  "baseline": {
+    "repo": "celesrenata/menagerie",
+    "branch": "feature/operation-exodus",
+    "head": "e2e942b8b",
+    "upstream_pin_candidate": "anomalyco/opencode v2.5.1 (d98c6c183c)",
+    "related_repos": {
+      "palot": "~/sources/palot @ 62e36fd (v0.23.0, OpenCode 2.x desktop client)",
+      "omniroute": "~/sources/celesrenata/OmniRoute",
+      "nervecenter": "~/sources/celesrenata/nervcenter",
+      "kube-opencode": "~/sources/celesrenata/kube-opencode (codehub deployment)"
+    }
+  },
+  "vscode_dependency_inventory": {
+    "method": "grep -rlnE \"from .vscode.|require(.vscode.)\" --include=*.ts, excluding node_modules/dist",
+    "note": "src uses a single star import per file (118 occurrences of import * as vscode), not symbol lists",
+    "by_location": [
+      { "location": "packages/core", "files": 0, "class": "pure" },
+      { "location": "packages/fleet", "files": 0, "class": "pure" },
+      { "location": "packages/ipc", "files": 0, "class": "pure" },
+      { "location": "packages/types", "files": 0, "class": "pure" },
+      { "location": "packages/build", "files": 0, "class": "pure" },
+      { "location": "packages/cloud", "files": 14, "class": "shim-able", "note": "8 src + 6 tests; already has importVscode.ts indirection" },
+      { "location": "packages/telemetry", "files": 2, "class": "shim-able" },
+      { "location": "apps/engine", "files": 0, "class": "pure", "note": "consumes @roo-code/vscode-shim only" },
+      { "location": "apps/cli", "files": 0, "class": "pure", "note": "consumes @roo-code/vscode-shim only" },
+      { "location": "src/core", "files": 71, "class": "mixed", "breakdown": { "webview": 26, "tools": 11, "task": 10, "config": 9, "prompts": 4, "task-persistence": 2, "mentions": 2, "ignore": 2, "environment": 2, "checkpoints": 2, "context-tracking": 1 } },
+      { "location": "src/services", "files": 45, "class": "mixed", "breakdown": { "code-index": 24, "mcp": 6, "marketplace": 3, "ripgrep": 3, "analysis": 0 } },
+      { "location": "src/integrations", "files": 32, "class": "deep", "breakdown": { "terminal": 12, "editor": 8, "misc": 5 } },
+      { "location": "src/activate", "files": 15, "class": "deep" },
+      { "location": "src/api", "files": 7, "class": "deep", "note": "incl. providers/vscode-lm.ts (VS Code Language Model API)" },
+      { "location": "src/shared", "files": 3, "class": "shim-able" }
+    ]
+  },
+  "pure_orchestration_core": {
+    "definition": "Zero vscode imports; directly reusable in any host",
+    "files": [
+      "src/core/task/TaskScheduler.ts",
+      "src/core/task/runParallelTasks.ts",
+      "src/core/task/BoundedElasticScheduler.ts",
+      "src/core/task/TaskDag.ts",
+      "src/core/task/elasticTypes.ts",
+      "src/core/task/parallelWorkerRouting.ts",
+      "src/core/task/generationLease.ts",
+      "src/core/task/resolveUserParallelismPolicy.ts",
+      "src/core/task/readerReadBudget.ts",
+      "src/core/task/routeCapacityMap.ts",
+      "src/core/task/scoutReaders.ts",
+      "src/core/task/ParallelismMetrics.ts",
+      "src/core/task/InferenceLeasePool.ts",
+      "src/core/task/ParallelTaskPool.ts",
+      "src/core/task/TaskRegistry.ts",
+      "src/core/task/auditLoop.ts",
+      "src/core/task/analysisWorkRouting.ts",
+      "src/core/task/capabilityLanes.ts",
+      "src/core/task/verificationGate.ts",
+      "src/core/specs/* (14 modules, ~1774 LOC: SpecCompiler, SpecRevisionStore, SpecGate, SpecCheckRunner, SpecVerifier, SpecTraceability, strictSpecRun, SpecMarkdownProjection, workflowPolicyGuard, strictSandbox, SpecGateJoin, specCommands, specRevision)",
+      "src/services/analysis/* (~2046 LOC: AnalysisExecutor, GraniteAnalysisClient, AnalysisQueue, AnalysisBudget, AnalysisCache, AnalysisValidator, riskFloor, PairwiseAnalysisRunner, AnalysisBenchmark)",
+      "packages/core (0 vscode imports)",
+      "packages/fleet (0 vscode imports)",
+      "packages/types (0 vscode imports)",
+      "packages/ipc (0 vscode imports)"
+    ]
+  },
+  "thin_shim_coupling": [
+    { "file": "src/core/task/Task.ts", "uses": 3, "detail": "vscode.workspace x2, vscode.window x1 (6866-line orchestrator is nearly vscode-free)" },
+    { "file": "src/core/tools/ParallelTasksTool.ts", "uses": 1, "detail": "vscode.workspace (plan builder itself is pure)" },
+    { "file": "src/core/tools/ExecuteCommandTool.ts", "uses": 2, "detail": "vscode.workspace" },
+    { "file": "src/core/task-persistence/importRooTaskHistory.ts", "uses": 1, "detail": "vscode.workspace" },
+    { "file": "src/core/config/*", "uses": "few", "detail": "ContextProxy, ProviderSettingsManager settings/workspace reads" }
+  ],
+  "deep_coupling": [
+    { "file": "src/core/webview/ClineProvider.ts", "uses": 43, "detail": "vscode.workspace x8, vscode.window x8, vscode.env x6, WebviewPanel x4 — the real VS Code surface" },
+    { "file": "src/activate/taskBoard.ts", "uses": 33, "detail": "vscode.window x10, vscode.commands x7, ExtensionContext x4" },
+    { "file": "src/api/providers/vscode-lm.ts", "uses": 29, "detail": "VS Code Language Model API (LanguageModelChatMessage x6, CancellationTokenSource x5)" },
+    { "file": "src/core/task/session/HeadlessWorkerRuntime.ts", "uses": 9, "detail": "worker tab presentation (vscode.window x3, WebviewPanel x2)" },
+    { "dir": "src/services/code-index", "files": 24, "detail": "indexing UI integration" },
+    { "dir": "src/integrations/terminal", "files": 12, "detail": "terminal integration" },
+    { "dir": "src/integrations/editor", "files": 8, "detail": "editor integration (EditTransactionService is the conflict-check core, mostly pure)" }
+  ],
+  "feature_parity_inventory": [
+    { "capability": "parallel task DAG (dependsOn, filesWrite ownership, deadlines, priority)", "status": "reusable-as-is", "home": "src/core/task/TaskDag.ts + ParallelTasksTool plan builder" },
+    { "capability": "bounded elastic scheduling + user parallelism policy", "status": "reusable-as-is", "home": "src/core/task/BoundedElasticScheduler.ts, resolveUserParallelismPolicy.ts" },
+    { "capability": "per-generation inference leases", "status": "reusable-as-is", "home": "src/core/task/generationLease.ts, InferenceLeasePool.ts" },
+    { "capability": "scout readers (named bounded read-only jobs)", "status": "reusable-as-is", "home": "src/core/task/scoutReaders.ts" },
+    { "capability": "OmniRoute route discovery/pinning (catalog + pinned context windows)", "status": "reusable-as-is", "home": "src/api/providers/omniroute.ts, routeCapacityMap.ts" },
+    { "capability": "Granite bounded analysis executor", "status": "reusable-as-is", "home": "src/services/analysis/*" },
+    { "capability": "executable spec contracts (Kiro-compatible, user-approval gated)", "status": "reusable-as-is", "home": "src/core/specs/*" },
+    { "capability": "task lifecycle reducers + persistence", "status": "reusable-as-is", "home": "src/core/task-persistence/* (JSON store; SQLite WAL is a Phase IV upgrade candidate)" },
+    { "capability": "edit conflict protection (versioned writes)", "status": "reusable-as-is", "home": "src/integrations/editor/EditTransactionService.ts" },
+    { "capability": "task navigation/commands (TaskRef, router)", "status": "needs-runtime-adapter", "home": "src/activate/taskCommandRouter.ts (pure) + taskBoard.ts (deep vscode UI)" },
+    { "capability": "file read/edit/write tools", "status": "superseded-by-opencode", "home": "src/core/tools/{ReadFile,EditFile,WriteToFile,ApplyDiff,ApplyPatch,SearchReplace}Tool.ts — OpenCode native tools replace these" },
+    { "capability": "command execution tool", "status": "superseded-by-opencode", "home": "src/core/tools/ExecuteCommandTool.ts — OpenCode bash tool" },
+    { "capability": "model inference loop", "status": "superseded-by-opencode", "home": "Task.ts inference loop delegates to OpenCode sessions; OmniRoute stays the provider layer" },
+    { "capability": "permissions/auto-approval", "status": "superseded-by-opencode", "home": "src/core/auto-approval/* — OpenCode permission system is authoritative; Menagerie enforces orchestration-level policy" },
+    { "capability": "context compaction/condense", "status": "superseded-by-opencode", "home": "src/core/condense/* — OpenCode session compaction; Menagerie keeps route-aware budgets" },
+    { "capability": "worker presentation (tabs/task-hub/headless)", "status": "requires-substantial-redesign", "home": "HeadlessWorkerRuntime.ts, workerPresentation.ts — becomes OpenCode session/child-session management" },
+    { "capability": "webview UI (task board, settings)", "status": "requires-substantial-redesign", "home": "src/core/webview/* — VS Code extension keeps it; OpenCode side gets plugin UI surfaces + Observatory" },
+    { "capability": "VS Code Language Model provider", "status": "legacy-retirement-candidate", "home": "src/api/providers/vscode-lm.ts" },
+    { "capability": "cloud package (auth/sync)", "status": "legacy-retirement-candidate", "home": "packages/cloud" },
+    { "capability": "headless engine (M0, vscode-shim host)", "status": "reusable-as-is", "home": "apps/engine + packages/vscode-shim — remains as embedded adapter during migration" },
+    { "capability": "question memory (deterministic Q reuse)", "status": "reusable-as-is", "home": "src/core/questions/* (QuestionMemory)" },
+    { "capability": "memory/knowledge base (query_memory)", "status": "not-implemented", "home": "no query_memory tool exists; Phase VII NerveCenter integration is the home" }
+  ],
+  "test_infrastructure": {
+    "framework": "vitest (per-package configs) + node --test model-check scripts",
+    "counts": { "src_spec_files": 638, "packages_spec_files": 115, "apps_spec_files": 63 },
+    "lifecycle_model_checks": "pnpm lifecycle:model-check (8 check scripts)",
+    "bench": "pnpm menagerie-lift:bench (deterministic virtual-time closed-form)",
+    "known_baseline_noise": "~226 pre-existing full-suite failures from vscode mock gaps (documented in lift results)"
+  },
+  "engineering_constraints": [
+    "No .changeset files; no CHANGELOG edits in PRs",
+    "ESLint suppression counts must never increase (src/eslint-suppressions.json)",
+    "Avoid as any; typed APIs; no floating promises",
+    "Lifecycle mutations live in src/core/task-persistence/taskLifecycle.ts reducers",
+    "Shared test utils in src/test-utils/*",
+    "Node engine 22.23.1, pnpm 10.8.1 (corepack), turbo orchestration"
+  ]
+}
