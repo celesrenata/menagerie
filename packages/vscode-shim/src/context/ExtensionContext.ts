@@ -37,6 +37,14 @@ export interface ExtensionContextOptions {
 	 * Extension mode (Production, Development, or Test)
 	 */
 	extensionMode?: ExtensionMode
+
+	/**
+	 * Operation CONVERGENCE (task 3.6) injection seam. When the extension is
+	 * hosted by the Menagerie engine, the engine supplies a factory that produces
+	 * an OpenCode-backed `ApiHandler`; the extension threads it into engine-driven
+	 * tasks. `undefined` under a real VS Code host, preserving today's behavior.
+	 */
+	apiHandlerFactory?: (input: { taskId: string }) => unknown
 }
 
 /**
@@ -72,11 +80,22 @@ export class ExtensionContextImpl implements ExtensionContext {
 	public logPath: string
 	public extensionMode: ExtensionMode
 	public extension: Extension<unknown> | undefined
+	/**
+	 * Operation CONVERGENCE (task 3.6) injection seam. Set by the Menagerie
+	 * engine (the headless control-plane sidecar) so the extension can thread an
+	 * OpenCode-backed `ApiHandler` into engine-driven tasks. `undefined` under a
+	 * real VS Code host, preserving today's behavior. See the `ExtensionContext`
+	 * interface for the contract.
+	 */
+	public apiHandlerFactory?: (input: { taskId: string }) => unknown
 
 	constructor(options: ExtensionContextOptions) {
 		this.extensionPath = options.extensionPath
 		this.extensionUri = Uri.file(options.extensionPath)
 		this.extensionMode = options.extensionMode || 1 // Default to Production
+		if (options.apiHandlerFactory !== undefined) {
+			this.apiHandlerFactory = options.apiHandlerFactory
+		}
 
 		// Setup storage paths
 		const baseStorageDir =

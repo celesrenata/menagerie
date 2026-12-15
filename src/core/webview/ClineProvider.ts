@@ -142,7 +142,7 @@ import { setPanel } from "../../activate/registerCommands"
 
 import { t } from "../../i18n"
 
-import { buildApiHandler } from "../../api"
+import { buildApiHandler, type ApiHandler } from "../../api"
 import { forceFullModelDetailsLoad, hasLoadedFullDetails } from "../../api/providers/fetchers/lmstudio"
 import { clampWorkerTier, withOmniRouteTier } from "../../api/providers/omniroute"
 
@@ -278,6 +278,16 @@ export class ClineProvider
 	private hubSkillsProvider?: HubSkillsProvider
 	private marketplaceManager: MarketplaceManager
 	private mdmService?: MdmService
+	/**
+	 * Operation CONVERGENCE (task 3.6) injection seam. When the extension is hosted
+	 * by the Menagerie engine (the sidecar that owns the adapter, per ADR §1/§7),
+	 * the engine attaches an `apiHandlerFactory` to the `ExtensionContext`. This
+	 * provider reads it once at construction and threads it into every task it
+	 * creates, so engine-driven tasks run through the OpenCode adapter plane
+	 * instead of the legacy VS Code inference loop. `undefined` under a real VS
+	 * Code host, preserving today's behavior.
+	 */
+	private readonly apiHandlerFactory?: (input: { taskId: string }) => ApiHandler
 	private taskCreationCallback: (task: Task) => void
 	private taskEventListeners: WeakMap<Task, Array<() => void>> = new WeakMap()
 	private currentWorkspacePath: string | undefined
@@ -430,6 +440,14 @@ export class ClineProvider
 		ClineProvider.activeInstances.add(this)
 
 		this.mdmService = mdmService
+		// Operation CONVERGENCE (task 3.6): pick up the engine-supplied ApiHandler
+		// factory from the extension context (ADR §1/§7 — the sidecar owns the
+		// adapter). The field is attached by the Menagerie engine's vscode shim at
+		// runtime; it is not part of the public `vscode.ExtensionContext` type, so
+		// read it defensively through `unknown`. Undefined under a real VS Code
+		// host, preserving today's behavior.
+		this.apiHandlerFactory = (context as { apiHandlerFactory?: (input: { taskId: string }) => ApiHandler })
+			.apiHandlerFactory
 		void this.updateGlobalState("codebaseIndexModels", EMBEDDING_MODEL_PROFILES)
 
 		// Initialize the authoritative per-task file-based history store.
@@ -1683,6 +1701,9 @@ export class ClineProvider
 			initialStatus: historyItem.status,
 			rateLimitClock: this.rateLimitClock,
 			diffFuzzyThreshold,
+			// Operation CONVERGENCE (task 3.6): engine-driven tasks run through the
+			// OpenCode adapter plane (ADR §1/§7). Undefined under a real VS Code host.
+			apiFactory: this.apiHandlerFactory,
 		})
 
 		if (isRehydratingCurrentTask) {
@@ -4339,6 +4360,9 @@ export class ClineProvider
 			...options,
 			handoffExecutionContext,
 			rateLimitClock: this.rateLimitClock,
+			// Operation CONVERGENCE (task 3.6): engine-driven tasks run through the
+			// OpenCode adapter plane (ADR §1/§7). Undefined under a real VS Code host.
+			apiFactory: this.apiHandlerFactory,
 		})
 
 		await this.addClineToStack(task)

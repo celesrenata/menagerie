@@ -8,7 +8,12 @@ import { ExecutionController } from "./execution-controller.js"
 import { createControlServer } from "./control-server.js"
 import { TaskStore } from "./task-store.js"
 import { Reconciler } from "./reconciler.js"
-import { OpenCodeManagedBackend, createBackend, type AgentExecutionBackend } from "@menagerie/opencode-events"
+import {
+	OpenCodeManagedBackend,
+	createBackend,
+	OpenCodeApiHandler,
+	type AgentExecutionBackend,
+} from "@menagerie/opencode-events"
 import path from "node:path"
 
 const TERMINAL_RETENTION_MS = 10 * 60_000
@@ -39,6 +44,12 @@ async function main(): Promise<void> {
 	let controller: ExecutionController | undefined
 	let reconciler: Reconciler | undefined
 	let managedBackend: OpenCodeManagedBackend | undefined
+	// Operation CONVERGENCE (task 3.6): the engine owns the adapter (ADR §1/§7),
+	// so it constructs the OpenCode-backed ApiHandler factory and hands it to the
+	// extension through the host. The backend is built inside the observation
+	// block below; the factory closes over it and is wired into the host after the
+	// block. Undefined when observation is disabled, preserving today's behavior.
+	let apiHandlerFactory: ((input: { taskId: string }) => unknown) | undefined
 	if (config.observationServerUrl !== undefined) {
 		observation = new ObservationService({
 			serverUrl: config.observationServerUrl,
@@ -74,6 +85,21 @@ async function main(): Promise<void> {
 			})
 			if (url !== undefined) console.log(`[engine] managed opencode server on ${url}`)
 		}
+
+		// Operation CONVERGENCE (task 3.6): the engine owns the adapter (ADR §1/§7),
+		// so it builds the OpenCode-backed ApiHandler factory from this backend and
+		// hands it to the extension through the host below. The extension threads it
+		// into engine-driven tasks via the `api?: ApiHandler` seam on Task, so those
+		// tasks run through the adapter plane instead of the legacy VS Code inference
+		// loop. Each factory call builds a fresh handler bound to one task id.
+		apiHandlerFactory = (input: { taskId: string }) =>
+			new OpenCodeApiHandler({
+				backend,
+				taskId: input.taskId,
+				attempt: 1,
+				prompt: "",
+				...(config.backendModel !== undefined ? { model: config.backendModel } : {}),
+			})
 
 		// Execution controller (EXODUS Phase 2): drives task attempts from the
 		// observed event stream. Created whenever observation is available; the
@@ -114,7 +140,7 @@ async function main(): Promise<void> {
 		console.log(`[engine] control surface on :${config.controlPort ?? 8083}`)
 	}
 
-	const host = new EngineHost(config)
+	const host = new EngineHost({ ...config, apiHandlerFactory })
 	await host.activate()
 
 	for (const [event, status] of EVENT_STATUS) {

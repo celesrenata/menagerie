@@ -274,8 +274,21 @@ export interface TaskOptions extends CreateTaskOptions {
 	 * `AgentExecutionBackend` session) run a worker through Menagerie's adapter
 	 * plane instead of the legacy VS Code inference loop. Undefined preserves
 	 * today's behavior.
+	 *
+	 * Prefer {@link apiFactory} when the handler must be bound to this task's own
+	 * id (the OpenCode adapter needs a `taskId` at construction, which the caller
+	 * cannot know before the task assigns it). When both are supplied, `api` wins.
 	 */
 	api?: ApiHandler
+	/**
+	 * Operation CONVERGENCE (task 3.6) factory seam. The engine (the sidecar that
+	 * owns the adapter, per ADR §1/§7) supplies a factory that builds an
+	 * `ApiHandler` bound to this task's id. The task invokes it once its id is
+	 * resolved, so the handler's OpenCode session is keyed to the right task. When
+	 * present it takes precedence over {@link api} only if `api` is absent; an
+	 * explicit `api` still wins. Undefined preserves today's behavior.
+	 */
+	apiFactory?: (input: { taskId: string }) => ApiHandler
 }
 
 type AssistantMessagePersistenceResult = boolean
@@ -824,6 +837,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		parallelParentTaskId,
 		resolvedParallelismPolicy,
 		api: injectedApi,
+		apiFactory,
 	}: TaskOptions) {
 		super()
 		this.parallelWorker = parallelWorker
@@ -887,8 +901,13 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		this.capabilityLane = handoffExecutionContext?.capabilityLane
 		// Operation CONVERGENCE (task 3.6): when an ApiHandler is injected, use it
 		// verbatim (e.g. an OpenCode-backed handler driving an AgentExecutionBackend
-		// session); otherwise build the legacy handler from the api configuration.
-		this.api = injectedApi ?? buildApiHandler(this.apiConfiguration)
+		// session). Otherwise, when the engine supplied a factory (ADR §1/§7 — the
+		// sidecar owns the adapter), build one bound to this task's own id (resolved
+		// above). Otherwise fall back to the legacy handler from the api
+		// configuration. `api` wins over `apiFactory` when both are present.
+		this.api =
+			injectedApi ??
+			(apiFactory ? apiFactory({ taskId: this.taskId }) : buildApiHandler(this.apiConfiguration))
 		this.rateLimitClock = rateLimitClock ?? createRateLimitClock()
 		this.autoApprovalHandler = new AutoApprovalHandler()
 

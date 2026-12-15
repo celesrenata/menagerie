@@ -21,6 +21,16 @@ export interface EngineHostOptions {
 	workspacePath: string
 	/** PVC-backed directory for globalState/secrets (shared with the IDE). */
 	storageDir?: string
+	/**
+	 * Operation CONVERGENCE (task 3.6) injection seam. When supplied, the host
+	 * attaches this factory to the extension's `ExtensionContext` so the
+	 * extension can route engine-driven tasks through an OpenCode-backed
+	 * `ApiHandler` instead of the legacy VS Code inference loop. The engine owns
+	 * the adapter (ADR §1/§7); the extension only ever sees the structural
+	 * handler shape, never `@menagerie/opencode-events`. `undefined` preserves
+	 * today's behavior (the extension builds its own handler).
+	 */
+	apiHandlerFactory?: (input: { taskId: string }) => unknown
 }
 
 /**
@@ -60,6 +70,12 @@ export class EngineHost extends EventEmitter implements IExtensionHost<Extension
 		const vscode = createVSCodeAPI(this.options.extensionPath, this.options.workspacePath, undefined, {
 			appRoot: this.options.extensionPath,
 			storageDir: this.options.storageDir,
+			// Operation CONVERGENCE (task 3.6): hand the engine's OpenCode-backed
+			// ApiHandler factory to the extension so engine-driven tasks run through
+			// the adapter plane. Undefined preserves today's behavior.
+			...(this.options.apiHandlerFactory !== undefined
+				? { apiHandlerFactory: this.options.apiHandlerFactory }
+				: {}),
 		})
 		;(global as Record<string, unknown>).vscode = vscode
 		;(global as Record<string, unknown>).__extensionHost = this

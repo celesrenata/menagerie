@@ -23,6 +23,12 @@ export interface EngineConfig {
 	backend?: "opencode-http" | "opencode-managed"
 	/** Path to the opencode executable for the managed backend. */
 	backendExecutable?: string
+	/**
+	 * Operation CONVERGENCE (task 3.6): model id the engine reports on the
+	 * OpenCode-backed ApiHandler it hands to the extension. Optional; the handler
+	 * falls back to a sensible default when unset.
+	 */
+	backendModel?: string
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
@@ -53,6 +59,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
 		throw new Error(`Invalid ENGINE_BACKEND: ${backendRaw} (expected opencode-http or opencode-managed)`)
 	}
 	const backendExecutable = env.ENGINE_BACKEND_EXECUTABLE
+	const backendModel = env.ENGINE_BACKEND_MODEL
 
 	return {
 		extensionPath,
@@ -67,5 +74,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
 		controlPort: controlPort ?? 8083,
 		backend,
 		backendExecutable,
+		backendModel,
 	}
 }

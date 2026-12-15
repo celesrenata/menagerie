@@ -206,6 +206,22 @@ export interface ExtensionContext {
 	logPath: string
 	extensionMode: ExtensionMode
 	extension: Extension<unknown> | undefined
+	/**
+	 * Operation CONVERGENCE (task 3.6) injection seam. When the extension is
+	 * hosted by the Menagerie engine (a headless control-plane sidecar), the
+	 * engine attaches a factory here that produces an `ApiHandler` backed by an
+	 * OpenCode execution session. The extension reads it during activation and
+	 * threads it into task creation, so engine-driven tasks run through the
+	 * adapter plane instead of the legacy VS Code inference loop.
+	 *
+	 * Typed as a structural `ApiHandler`-shaped object (`unknown`-compatible) so
+	 * the shim stays dependency-free: the concrete `ApiHandler` type lives in the
+	 * extension's `src/api`, and the engine's concrete handler lives in
+	 * `@menagerie/opencode-events`. Neither is imported here. `undefined` (the
+	 * default, and the case under a real VS Code host) preserves today's
+	 * behavior — tasks build their own handler from provider settings.
+	 */
+	apiHandlerFactory?: (input: { taskId: string }) => unknown
 }
 
 /**
