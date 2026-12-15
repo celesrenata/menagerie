@@ -1005,6 +1005,42 @@ describe("Cline", () => {
 			expect(task.apiConfiguration.openAiCustomModelInfo?.reasoningEffort).toBe("high")
 		})
 
+		it("uses an injected ApiHandler verbatim instead of building one (CONVERGENCE 3.6)", () => {
+			const configuration: ProviderSettings = {
+				apiProvider: providerIdentifiers.openai,
+				openAiApiKey: "test-key",
+				openAiModelId: "gpt-4o",
+			}
+			// A minimal stand-in for an OpenCode-backed handler: it satisfies the
+			// ApiHandler contract and is distinguishable from buildApiHandler's output.
+			const injectedApi = {
+				createMessage: () => (async function* () {})(),
+				getModel: () => ({ id: "injected-model", info: { contextWindow: 1, supportsPromptCache: false } }),
+				countTokens: async () => 0,
+				completePrompt: async () => "",
+			}
+			const task = new Task({
+				provider: mockProvider,
+				apiConfiguration: configuration,
+				api: injectedApi,
+				startTask: false,
+				historyItem: {
+					id: "injected-api-history",
+					number: 1,
+					task: "injected",
+					ts: 1,
+					tokensIn: 0,
+					tokensOut: 0,
+					totalCost: 0,
+					mode: "code",
+				},
+			})
+			// The injected handler is used verbatim; the legacy buildApiHandler path
+			// is bypassed entirely.
+			expect(task.api).toBe(injectedApi)
+			expect(task.api.getModel().id).toBe("injected-model")
+		})
+
 		it.each([{ apiConfigName: "parent-local-profile" }, { apiConfigName: undefined }])(
 			"uses an explicit delegated-child context without shared state or startup persistence",
 			async ({ apiConfigName }) => {

@@ -267,6 +267,15 @@ export interface TaskOptions extends CreateTaskOptions {
 	 * `User_Parallelism_Policy`. Undefined preserves today's scheduler-default behavior.
 	 */
 	resolvedParallelismPolicy?: ParallelismPolicy
+	/**
+	 * Operation CONVERGENCE (task 3.6) injection seam. When supplied, the task uses
+	 * this `ApiHandler` verbatim instead of building one from `apiConfiguration` via
+	 * `buildApiHandler`. This lets an OpenCode-backed handler (driving an
+	 * `AgentExecutionBackend` session) run a worker through Menagerie's adapter
+	 * plane instead of the legacy VS Code inference loop. Undefined preserves
+	 * today's behavior.
+	 */
+	api?: ApiHandler
 }
 
 type AssistantMessagePersistenceResult = boolean
@@ -814,6 +823,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		parallelWorker = false,
 		parallelParentTaskId,
 		resolvedParallelismPolicy,
+		api: injectedApi,
 	}: TaskOptions) {
 		super()
 		this.parallelWorker = parallelWorker
@@ -875,7 +885,10 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		// A parallel worker carries its assigned Capability_Lane on the handoff
 		// context; a top-level/non-laned task leaves this undefined (Req 17.4).
 		this.capabilityLane = handoffExecutionContext?.capabilityLane
-		this.api = buildApiHandler(this.apiConfiguration)
+		// Operation CONVERGENCE (task 3.6): when an ApiHandler is injected, use it
+		// verbatim (e.g. an OpenCode-backed handler driving an AgentExecutionBackend
+		// session); otherwise build the legacy handler from the api configuration.
+		this.api = injectedApi ?? buildApiHandler(this.apiConfiguration)
 		this.rateLimitClock = rateLimitClock ?? createRateLimitClock()
 		this.autoApprovalHandler = new AutoApprovalHandler()
 
