@@ -31,7 +31,6 @@ import {
 } from "./schemas.js"
 import type { RuntimeAdapter } from "./runtime-adapter.js"
 import { HttpRuntimeAdapter } from "./http-adapter.js"
-import { EmbeddedRuntimeAdapter } from "./embedded-adapter.js"
 
 export interface MenageriePluginOptions {
 	/** Base URL of an `opencode serve` instance (HTTP transport). */
@@ -39,12 +38,13 @@ export interface MenageriePluginOptions {
 	/** Basic-auth password for the server (HTTP transport). */
 	readonly password?: string
 	/**
-	 * Transport selection. `embedded` runs OpenCode in-process via `@opencode/sdk`
-	 * (no server process); `http` talks to a running `opencode serve`. Defaults to
-	 * `embedded` when no `serverUrl` is given, otherwise `http`.
+	 * Inject a runtime adapter. The server plugin entry defaults to the HTTP
+	 * adapter (talks to a running `opencode serve`). The embedded adapter
+	 * (@opencode/sdk, no server process) runs in Menagerie's own process and is
+	 * injected here by the host app; it is deliberately NOT imported by this
+	 * entry point because the OpenCode host forbids plugins from resolving
+	 * @opencode/plugin / effect from their own node_modules.
 	 */
-	readonly transport?: "embedded" | "http"
-	/** Inject a runtime adapter (for testing or custom transports). */
 	readonly adapter?: RuntimeAdapter
 }
 
@@ -59,14 +59,16 @@ interface ToolContext {
 
 /** Build the Menagerie plugin definition. */
 export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
+	// The server plugin entry uses the HTTP transport only. The embedded
+	// transport (@opencode/sdk) runs in Menagerie's own process and is injected
+	// via `options.adapter`; importing it here would pull @opencode/plugin into
+	// the server's plugin node_modules, which the OpenCode host forbids.
 	const adapter: RuntimeAdapter =
 		options.adapter ??
-		(options.transport ?? (options.serverUrl ? "http" : "embedded")) === "embedded"
-			? new EmbeddedRuntimeAdapter()
-			: new HttpRuntimeAdapter({
-					serverUrl: options.serverUrl,
-					password: options.password,
-				})
+		new HttpRuntimeAdapter({
+			serverUrl: options.serverUrl,
+			password: options.password,
+		})
 
 	return {
 		id: "menagerie",

@@ -1,7 +1,15 @@
 {
 	"extends": "@roo-code/config-typescript/base.json",
 	"compilerOptions": {
-		"types": ["node"]
+		"types": ["node"],
+		"baseUrl": ".",
+		"paths": {
+			"effect": ["../../node_modules/.pnpm/effect@4.1.0/node_modules/effect/dist/index.d.ts"],
+			"effect/*": ["../../node_modules/.pnpm/effect@4.1.0/node_modules/effect/dist/*"],
+			"@opencode/plugin": ["../../node_modules/.pnpm/@opencode+plugin@2.5.1_@opentui+core@0.9.13_typescript@5.9.3_web-tree-sitter@0.25.6__re_e070a78ba0fc244de43c8ea31f1bb39f/node_modules/@opencode/plugin/dist/promise/index.d.ts"],
+			"@opencode/plugin/*": ["../../node_modules/.pnpm/@opencode+plugin@2.5.1_@opentui+core@0.9.13_typescript@5.9.3_web-tree-sitter@0.25.6__re_e070a78ba0fc244de43c8ea31f1bb39f/node_modules/@opencode/plugin/dist/promise/*"],
+			"@opencode/sdk": ["../../node_modules/.pnpm/@opencode+sdk@2.5.1_@ai-sdk+provider-utils@4.0.35_zod@3.25.76__@aws-sdk+credential-prov_eb88bf56620e0ca33d99b0036c295ab7/node_modules/@opencode/sdk/dist/index.d.ts"]
+		}
 	},
 	"include": ["src"],
 	"exclude": ["node_modules"]

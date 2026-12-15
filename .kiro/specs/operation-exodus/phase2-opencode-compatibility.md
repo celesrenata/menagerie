@@ -140,6 +140,47 @@ The operator's global OpenCode config **already configures OmniRoute** as an
 `hybrid/code`, `vllm/qwen4-35b-a3b`, ...) — the Menagerie → OmniRoute → OpenCode
 wiring path is already live in the operator's environment.
 
+### CRITICAL packaging constraint (Phase III)
+
+The OpenCode host **forbids plugins from resolving `effect` or
+`@opencode/plugin` from their own `node_modules`**. The host's
+`createForeignPackageFilter` (packages/plugin/src/runtime.ts) rejects any
+import path matching `node_modules/@opencode/plugin` or `node_modules/effect`
+that is not the host's own package root, throwing:
+
+> "Cannot load ... from plugin node_modules: ... is not provided by OpenCode;
+> plugins must use the host's "effect" and "@opencode/plugin" modules."
+
+The host provides these modules at runtime via `ensurePluginRuntime()` +
+`Bun.plugin` with `build.module(specifier, ...)` interceptors. Upstream plugins
+(`figma`, `s3-artifacts`) declare `@opencode/plugin` as a **peerDependency**
+and ship **no `node_modules`** — the host intercepts the bare specifier.
+
+**Implication for `plugins/opencode-menagerie`:** the plugin package must NOT
+have `effect` or `@opencode/plugin` resolvable from its own `node_modules`.
+pnpm devDependencies/peerDependencies create symlinks that trigger the
+rejection (pnpm auto-installs optional peers by default).
+
+**Verified fix (2026-12-15):**
+1. The server-plugin entry (`src/index.ts`) must NOT statically import the
+   embedded adapter (`@opencode/sdk`), because `@opencode/sdk` transitively
+   depends on `@opencode/plugin`, which the host rejects from plugin
+   node_modules. The server entry uses only the HTTP adapter.
+2. The plugin package declares NO `effect`, `@opencode/plugin`, or
+   `@opencode/sdk` dependencies. The host provides `effect` and
+   `@opencode/plugin` at runtime via its Bun plugin interceptor
+   (`ensurePluginRuntime`); a probe plugin with no node_modules and an
+   `import { Schema } from "effect"` loaded and ran successfully.
+3. Types for typecheck are provided via tsconfig `paths` mappings pointing at
+   the pnpm store (`../../node_modules/.pnpm/...`), so `tsc --noEmit` passes
+   without the packages being installed in the plugin's node_modules.
+4. The embedded adapter (`@opencode/sdk`) runs in Menagerie's own process
+   (not the server) and is exposed via a separate `./embedded` export; its
+   `@opencode/sdk` import is type-checked via the same tsconfig paths.
+
+**Result:** plugin loads as `active` in a live `opencode serve`; tsc, eslint,
+and 13/13 unit tests pass.
+
 ## Open questions (resolved / remaining)
 
 - ~~Exact plugin config schema for local path plugins~~ → RESOLVED: `{ package: "/abs/path" }`.
