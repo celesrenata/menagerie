@@ -75,6 +75,15 @@ export interface VSCodeAPIMockOptions {
 	 * Set to a temp directory for ephemeral/no-persist mode.
 	 */
 	storageDir?: string
+
+	/**
+	 * Operation CONVERGENCE (task 3.6) injection seam. When the extension is
+	 * hosted by the Menagerie engine, the engine supplies a factory that produces
+	 * an OpenCode-backed `ApiHandler`; the extension threads it into engine-driven
+	 * tasks. Forwarded onto the `ExtensionContext` so the extension can read it.
+	 * `undefined` under a real VS Code host, preserving today's behavior.
+	 */
+	apiHandlerFactory?: (input: { taskId: string }) => unknown
 }
 
 /**
@@ -90,6 +99,9 @@ export function createVSCodeAPIMock(
 		extensionPath: extensionRootPath,
 		workspacePath: workspacePath,
 		storageDir: options?.storageDir,
+		...(options?.apiHandlerFactory !== undefined
+			? { apiHandlerFactory: options.apiHandlerFactory }
+			: {}),
 	})
 	const workspace = new WorkspaceAPI(workspacePath, context)
 	const window = new WindowAPI()

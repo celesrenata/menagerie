@@ -1,4 +1,5 @@
 import { ExtensionContextImpl } from "../context/ExtensionContext.js"
+import { createVSCodeAPIMock } from "../api/create-vscode-api-mock.js"
 import * as fs from "fs"
 import * as path from "path"
 import { tmpdir } from "os"
@@ -338,6 +339,53 @@ describe("ExtensionContextImpl", () => {
 
 			// Should contain .vscode-mock in the path
 			expect(context.globalStoragePath).toContain(".vscode-mock")
+		})
+	})
+
+	// Operation CONVERGENCE (task 3.6): regression guard for the engine-driven
+	// ApiHandler injection seam. The Menagerie engine hands an apiHandlerFactory
+	// to the extension through the host; it must survive the trip onto the
+	// ExtensionContext. A previous bug silently dropped it in
+	// createVSCodeAPIMock, so the extension never saw the factory and
+	// engine-driven tasks fell back to the legacy inference loop. These tests
+	// lock in both halves of the path so it cannot regress.
+	describe("apiHandlerFactory injection seam (task 3.6)", () => {
+		it("should carry the factory through ExtensionContextImpl when provided", () => {
+			const factory = vi.fn(() => ({}))
+			const context = new ExtensionContextImpl({
+				extensionPath,
+				workspacePath,
+				apiHandlerFactory: factory,
+			})
+
+			expect(context.apiHandlerFactory).toBe(factory)
+		})
+
+		it("should leave the factory undefined when not provided", () => {
+			const context = new ExtensionContextImpl({
+				extensionPath,
+				workspacePath,
+			})
+
+			expect(context.apiHandlerFactory).toBeUndefined()
+		})
+
+		it("should forward the factory through createVSCodeAPIMock onto the context", () => {
+			const factory = vi.fn(() => ({}))
+			const vscode = createVSCodeAPIMock(extensionPath, workspacePath, undefined, {
+				apiHandlerFactory: factory,
+			})
+
+			// The regression: the factory was dropped here, so the extension
+			// never received it. Assert it reaches the context the extension
+			// is activated with.
+			expect((vscode.context as { apiHandlerFactory?: unknown }).apiHandlerFactory).toBe(factory)
+		})
+
+		it("should leave the factory undefined on the context when not provided to createVSCodeAPIMock", () => {
+			const vscode = createVSCodeAPIMock(extensionPath, workspacePath, undefined, {})
+
+			expect((vscode.context as { apiHandlerFactory?: unknown }).apiHandlerFactory).toBeUndefined()
 		})
 	})
 })
