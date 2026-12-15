@@ -117,7 +117,7 @@ pnpm install
 - One focused PR per feature or fix.
 - Follow ESLint and TypeScript best practices.
 - Write clear, descriptive commits referencing issues (e.g., `Fixes #123`).
-- Provide thorough testing (`npm test`).
+- Provide thorough testing (`pnpm test`).
 - Rebase onto the latest `main` branch before submission.
 
 ### Submitting a Pull Request

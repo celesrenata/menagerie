@@ -66,7 +66,7 @@ body:
     id: version
     attributes:
       label: App Version
-      description: What version of Zoo Code are you using? (e.g., v3.3.1)
+      description: What version of Menagerie are you using? (e.g., v3.84.5)
     validations:
       required: true
 
@@ -107,9 +107,9 @@ body:
   - type: textarea
     id: roo-code-tasks
     attributes:
-      label: Zoo Code Task Links (optional)
-      description: If you have any publicly shared Zoo Code task links that demonstrate the issue, paste them here.
-      placeholder: Paste your Zoo Code share links here, one per line
+      label: Menagerie Task Links (optional)
+      description: If you have any publicly shared Menagerie task links that demonstrate the issue, paste them here.
+      placeholder: Paste your Menagerie share links here, one per line
 
   - type: textarea
     id: logs

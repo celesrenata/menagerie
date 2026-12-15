@@ -35,8 +35,9 @@ imports your Zoo Code task history and settings.
   key is kept in VS Code secret storage.
 - **Task Board.** Summaries, expandable details, pause, resume, restart and cancel, and
   tasks that recover after a reload.
-- **Spec-driven workflows.** Import and approve spec revisions, run strict batches in a
-  patch sandbox, and verify them with host-run checks.
+- **Spec-driven workflows.** Import and approve spec revisions, run strict batches
+  where each worker edits its own isolated worktree, and verify the applied patches
+  in a throwaway sandbox with host-run checks.
 - **OmniRoute routing.** Cost tiers route to `pool/tierN/<role>` models, condensing uses
   each route's real served context window, and capacity-aware scheduling spreads work
   across backends.
