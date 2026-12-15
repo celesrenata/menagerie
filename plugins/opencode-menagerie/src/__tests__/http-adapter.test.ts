@@ -11,9 +11,9 @@ function fakeFetch(routes: Record<string, { status?: number; body?: unknown }>) 
 		calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
 		// Match the most specific route key.
 		const key = Object.keys(routes).find((route) => url.includes(route))
-		const route = key ? routes[key] : { status: 404, body: { message: "not found" } }
-		const status = route.status ?? 200
-		return new Response(JSON.stringify(route.body ?? {}), {
+		const route = key !== undefined ? routes[key] : { status: 404, body: { message: "not found" } }
+		const status = route?.status ?? 200
+		return new Response(JSON.stringify(route?.body ?? {}), {
 			status,
 			headers: { "Content-Type": "application/json" },
 		})
@@ -76,7 +76,7 @@ describe("HttpRuntimeAdapter", () => {
 			"/interrupt": { status: 200, body: { data: {} } },
 		})
 		const adapter = new HttpRuntimeAdapter({ serverUrl: "http://test", fetch: fn })
-		const result = await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
 		const cancelled = await adapter.cancel({ taskId: "t1", reason: "test" })
 		expect(cancelled.cancelled).toContain("t1")
 		// Cancelling again reports already-settled.

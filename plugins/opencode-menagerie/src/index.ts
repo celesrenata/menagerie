@@ -31,13 +31,20 @@ import {
 } from "./schemas.js"
 import type { RuntimeAdapter } from "./runtime-adapter.js"
 import { HttpRuntimeAdapter } from "./http-adapter.js"
+import { EmbeddedRuntimeAdapter } from "./embedded-adapter.js"
 
 export interface MenageriePluginOptions {
 	/** Base URL of an `opencode serve` instance (HTTP transport). */
 	readonly serverUrl?: string
 	/** Basic-auth password for the server (HTTP transport). */
 	readonly password?: string
-	/** Inject a runtime adapter (for testing or embedded transport). */
+	/**
+	 * Transport selection. `embedded` runs OpenCode in-process via `@opencode/sdk`
+	 * (no server process); `http` talks to a running `opencode serve`. Defaults to
+	 * `embedded` when no `serverUrl` is given, otherwise `http`.
+	 */
+	readonly transport?: "embedded" | "http"
+	/** Inject a runtime adapter (for testing or custom transports). */
 	readonly adapter?: RuntimeAdapter
 }
 
@@ -54,10 +61,12 @@ interface ToolContext {
 export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 	const adapter: RuntimeAdapter =
 		options.adapter ??
-		new HttpRuntimeAdapter({
-			serverUrl: options.serverUrl,
-			password: options.password,
-		})
+		(options.transport ?? (options.serverUrl ? "http" : "embedded")) === "embedded"
+			? new EmbeddedRuntimeAdapter()
+			: new HttpRuntimeAdapter({
+					serverUrl: options.serverUrl,
+					password: options.password,
+				})
 
 	return {
 		id: "menagerie",

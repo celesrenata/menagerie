@@ -1,33 +1,37 @@
 {
-	"name": "@menagerie/opencode-plugin",
-	"description": "Menagerie orchestration as a native OpenCode server plugin (Operation EXODUS)",
-	"version": "0.0.1",
-	"type": "module",
-	"license": "Apache-2.0",
-	"exports": {
-		".": "./src/index.ts",
-		"./server": "./src/index.ts"
-	},
-	"files": ["src"],
-	"scripts": {
-		"lint": "eslint src --ext=ts --max-warnings=0",
-		"check-types": "tsc --noEmit",
-		"test": "vitest run",
-		"clean": "rimraf .turbo"
-	},
-	"dependencies": {
-		"@roo-code/types": "workspace:^"
-	},
-	"peerDependencies": {
-		"@opencode/plugin": "^2.5.1"
-	},
-	"devDependencies": {
-		"@roo-code/config-eslint": "workspace:^",
-		"@roo-code/config-typescript": "workspace:^",
-		"@opencode/plugin": "2.5.1",
-		"@types/node": "22.20.1",
-		"effect": "4.1.0",
-		"typescript": "^5.9.2",
-		"vitest": "^3.2.4"
-	}
+  "name": "@menagerie/opencode-plugin",
+  "description": "Menagerie orchestration as a native OpenCode server plugin (Operation EXODUS)",
+  "version": "0.0.1",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "lint": "eslint src --ext=ts --max-warnings=0",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rimraf .turbo"
+  },
+  "dependencies": {
+    "@roo-code/types": "workspace:^",
+    "@opencode/sdk": "2.5.1"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.5.1"
+  },
+  "devDependencies": {
+    "@roo-code/config-eslint": "workspace:^",
+    "@roo-code/config-typescript": "workspace:^",
+    "@opencode/plugin": "2.5.1",
+    "@types/node": "22.20.1",
+    "effect": "4.1.0",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4",
+    "@opencode/sdk": "2.5.1"
+  }
 }
