@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest"
 import http from "node:http"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import type { AddressInfo } from "node:net"
 import { createControlServer } from "../control-server.js"
 import { ExecutionController } from "../execution-controller.js"
+import { TaskStore } from "../task-store.js"
+import { Reconciler } from "../reconciler.js"
 import type {
 	AgentExecutionBackend,
 	CreateExecutionInput,
@@ -193,6 +198,69 @@ describe("control server", () => {
 				body: JSON.stringify({ decision: "once" }),
 			})
 			expect(res.status).toBe(404)
+		} finally {
+			server.close()
+		}
+	})
+})
+
+describe("control server — Phase 4 recovery endpoints", () => {
+	it("serves /tasks from the durable store", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menagerie-cs-"))
+		try {
+			const store = new TaskStore({ dir, now: () => 1000 })
+			store.putTask({ taskId: "t1", prompt: "p", latestAttempt: 1, phase: "executing" })
+			const backend = new FakeBackend()
+			const controller = new ExecutionController({ serverUrl: "http://test", backend })
+			const server = createControlServer({ controller, store })
+			const port = await listen(server)
+			try {
+				const res = await fetch(`http://127.0.0.1:${port}/tasks`)
+				expect(res.status).toBe(200)
+				const body = (await res.json()) as { tasks: Array<{ taskId: string }> }
+				expect(body.tasks).toHaveLength(1)
+				expect(body.tasks[0]?.taskId).toBe("t1")
+			} finally {
+				server.close()
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it("POST /reconcile reconciles in-flight attempts", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "menagerie-cs-"))
+		try {
+			const store = new TaskStore({ dir, now: () => 1000 })
+			store.putAttempt({ taskId: "t1", attempt: 1, sessionId: "ses_1", phase: "executing" })
+			store.putTask({ taskId: "t1", prompt: "p", latestAttempt: 1, phase: "executing" })
+			const backend = new FakeBackend()
+			const controller = new ExecutionController({ serverUrl: "http://test", backend })
+			const reconciler = new Reconciler({ store, backend, now: () => 2000 })
+			const server = createControlServer({ controller, reconciler })
+			const port = await listen(server)
+			try {
+				const res = await fetch(`http://127.0.0.1:${port}/reconcile`, { method: "POST" })
+				expect(res.status).toBe(200)
+				const body = (await res.json()) as { results: Array<{ taskId: string; changed: boolean }> }
+				expect(body.results).toHaveLength(1)
+				expect(body.results[0]?.taskId).toBe("t1")
+			} finally {
+				server.close()
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it("omits /tasks and /reconcile when not configured", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		const server = createControlServer({ controller })
+		const port = await listen(server)
+		try {
+			expect((await fetch(`http://127.0.0.1:${port}/tasks`)).status).toBe(404)
+			expect((await fetch(`http://127.0.0.1:${port}/reconcile`, { method: "POST" })).status).toBe(404)
 		} finally {
 			server.close()
 		}

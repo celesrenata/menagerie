@@ -11,16 +11,26 @@
  * - POST /executions — start an attempt: { taskId, prompt, projectPath?, agent?, model?, permissions? }
  * - GET  /executions — list attempts (optionally ?taskId=)
  * - POST /executions/:taskId/cancel — cancel latest attempt: { reason }
+ * - GET  /executions/:taskId/permissions — pending permission requests
+ * - POST /executions/:taskId/permissions/:requestId/reply — approval relay
+ * - POST /reconcile — reconcile in-flight attempts against the live server
+ * - GET  /tasks — durable task list (Phase 4)
  * - GET  /healthz — liveness
  */
 
 import http from "node:http"
 import type { ExecutionController } from "./execution-controller.js"
+import type { Reconciler } from "./reconciler.js"
+import type { TaskStore } from "./task-store.js"
 
 /** Options for the control server. */
 export interface ControlServerOptions {
 	readonly controller: ExecutionController
 	readonly port?: number
+	/** Reconciler for crash recovery endpoints (Phase 4). */
+	readonly reconciler?: Reconciler
+	/** Durable task store for the /tasks endpoint (Phase 4). */
+	readonly store?: TaskStore
 }
 
 /** The validated start-attempt input shape. */
@@ -35,7 +45,7 @@ interface StartInputShape {
 
 /** Creates the execution control HTTP server. */
 export function createControlServer(options: ControlServerOptions): http.Server {
-	const { controller } = options
+	const { controller, reconciler, store } = options
 	return http.createServer((req, res) => {
 		const url = req.url?.split("?")[0]
 		const query = new URL(req.url ?? "/", "http://localhost").searchParams
@@ -43,6 +53,30 @@ export function createControlServer(options: ControlServerOptions): http.Server 
 		if (req.method === "GET" && url === "/healthz") {
 			res.writeHead(200, { "content-type": "text/plain" })
 			res.end("ok")
+			return
+		}
+
+		// Phase 4: durable task list.
+		if (req.method === "GET" && url === "/tasks" && store !== undefined) {
+			const tasks = store.listTasks()
+			res.writeHead(200, { "content-type": "application/json" })
+			res.end(JSON.stringify({ tasks }))
+			return
+		}
+
+		// Phase 4: crash recovery — reconcile in-flight attempts against the
+		// live server.
+		if (req.method === "POST" && url === "/reconcile" && reconciler !== undefined) {
+			void reconciler
+				.reconcileAll()
+				.then((results) => {
+					res.writeHead(200, { "content-type": "application/json" })
+					res.end(JSON.stringify({ results }))
+				})
+				.catch((error: unknown) => {
+					res.writeHead(500, { "content-type": "application/json" })
+					res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+				})
 			return
 		}
 

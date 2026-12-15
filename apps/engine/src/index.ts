@@ -6,6 +6,10 @@ import { createStatusServer } from "./status-server.js"
 import { ObservationService } from "./observation-service.js"
 import { ExecutionController } from "./execution-controller.js"
 import { createControlServer } from "./control-server.js"
+import { TaskStore } from "./task-store.js"
+import { Reconciler } from "./reconciler.js"
+import { OpenCodeExecutionBackend } from "@menagerie/opencode-events"
+import path from "node:path"
 
 const TERMINAL_RETENTION_MS = 10 * 60_000
 
@@ -33,6 +37,7 @@ async function main(): Promise<void> {
 	// ENGINE_OBSERVATION_SERVER is set. Never blocks engine boot.
 	let observation: ObservationService | undefined
 	let controller: ExecutionController | undefined
+	let reconciler: Reconciler | undefined
 	if (config.observationServerUrl !== undefined) {
 		observation = new ObservationService({
 			serverUrl: config.observationServerUrl,
@@ -41,13 +46,35 @@ async function main(): Promise<void> {
 		})
 		observation.onStateChange((state) => console.log(`[engine] observation: ${state}`))
 
+		// Durable task store (EXODUS Phase 4). Persisted task/attempt state
+		// survives restarts; recovery reconciles against the live server.
+		const store = new TaskStore({ dir: path.join(config.workspacePath, ".menagerie", "engine") })
+		store.load()
+
 		// Execution controller (EXODUS Phase 2): drives task attempts from the
 		// observed event stream. Created whenever observation is available; the
 		// control surface is only bound when ENGINE_CONTROL_ENABLED is set.
 		controller = new ExecutionController({
 			serverUrl: config.observationServerUrl,
 			password: config.observationPassword,
+			store,
 		})
+		// Crash recovery (EXODUS Phase 4): rehydrate attempt state from the
+		// durable store, then reconcile in-flight attempts against the server.
+		controller.rehydrate()
+		const backend = new OpenCodeExecutionBackend({
+			serverUrl: config.observationServerUrl,
+			password: config.observationPassword,
+		})
+		reconciler = new Reconciler({ store, backend })
+		void reconciler
+			.reconcileAll()
+			.then((results) => {
+				const changed = results.filter((r) => r.changed).length
+				if (changed > 0) console.log(`[engine] reconciled ${changed} attempt(s) after restart`)
+			})
+			.catch((error) => console.error("[engine] reconciliation failed:", error))
+
 		observation.onEvent((event, taskId) => controller?.applyEvent(event, taskId))
 
 		await observation.start().catch((error) => {
@@ -60,7 +87,8 @@ async function main(): Promise<void> {
 	// enabled; trusted control plane, not for public exposure.
 	let controlServer: ReturnType<typeof createControlServer> | undefined
 	if (controller !== undefined && config.controlEnabled) {
-		controlServer = createControlServer({ controller, port: config.controlPort })
+		const store = controller.store
+		controlServer = createControlServer({ controller, port: config.controlPort, reconciler, store })
 		await new Promise<void>((resolve) => controlServer?.listen(config.controlPort ?? 8083, "127.0.0.1", resolve))
 		console.log(`[engine] control surface on :${config.controlPort ?? 8083}`)
 	}
