@@ -8,7 +8,7 @@ import { ExecutionController } from "./execution-controller.js"
 import { createControlServer } from "./control-server.js"
 import { TaskStore } from "./task-store.js"
 import { Reconciler } from "./reconciler.js"
-import { OpenCodeExecutionBackend } from "@menagerie/opencode-events"
+import { OpenCodeManagedBackend, createBackend, type AgentExecutionBackend } from "@menagerie/opencode-events"
 import path from "node:path"
 
 const TERMINAL_RETENTION_MS = 10 * 60_000
@@ -38,6 +38,7 @@ async function main(): Promise<void> {
 	let observation: ObservationService | undefined
 	let controller: ExecutionController | undefined
 	let reconciler: Reconciler | undefined
+	let managedBackend: OpenCodeManagedBackend | undefined
 	if (config.observationServerUrl !== undefined) {
 		observation = new ObservationService({
 			serverUrl: config.observationServerUrl,
@@ -51,21 +52,41 @@ async function main(): Promise<void> {
 		const store = new TaskStore({ dir: path.join(config.workspacePath, ".menagerie", "engine") })
 		store.load()
 
+		// Execution backend selection (EXODUS Phase 5): the registry maps the
+		// configured backend name to an AgentExecutionBackend. Default is the
+		// HTTP backend against the externally-managed server.
+		const backendName = config.backend ?? "opencode-http"
+		const backend: AgentExecutionBackend =
+			backendName === "opencode-managed"
+				? createBackend("opencode-managed", {
+						executable: config.backendExecutable,
+						password: config.observationPassword,
+					})
+				: createBackend("opencode-http", {
+						serverUrl: config.observationServerUrl,
+						password: config.observationPassword,
+					})
+		if (backend instanceof OpenCodeManagedBackend) {
+			managedBackend = backend
+			const url = await backend.start().catch((error: unknown) => {
+				console.error("[engine] managed backend failed to start:", error)
+				return undefined
+			})
+			if (url !== undefined) console.log(`[engine] managed opencode server on ${url}`)
+		}
+
 		// Execution controller (EXODUS Phase 2): drives task attempts from the
 		// observed event stream. Created whenever observation is available; the
 		// control surface is only bound when ENGINE_CONTROL_ENABLED is set.
 		controller = new ExecutionController({
 			serverUrl: config.observationServerUrl,
 			password: config.observationPassword,
+			backend,
 			store,
 		})
 		// Crash recovery (EXODUS Phase 4): rehydrate attempt state from the
 		// durable store, then reconcile in-flight attempts against the server.
 		controller.rehydrate()
-		const backend = new OpenCodeExecutionBackend({
-			serverUrl: config.observationServerUrl,
-			password: config.observationPassword,
-		})
 		reconciler = new Reconciler({ store, backend })
 		void reconciler
 			.reconcileAll()
@@ -115,6 +136,7 @@ async function main(): Promise<void> {
 		server.close()
 		controlServer?.close()
 		await observation?.stop()
+		await managedBackend?.stop()
 		await host.dispose()
 		process.exit(0)
 	}

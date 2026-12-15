@@ -14,6 +14,15 @@ export interface EngineConfig {
 	controlEnabled?: boolean
 	/** Port for the execution control HTTP surface. */
 	controlPort?: number
+	/**
+	 * Execution backend selection (EXODUS Phase 5). `opencode-http` connects to
+	 * an externally-managed server (ENGINE_OBSERVATION_SERVER); `opencode-managed`
+	 * makes the engine spawn and own its own `opencode serve` process.
+	 * Undefined defaults to `opencode-http` when a server URL is configured.
+	 */
+	backend?: "opencode-http" | "opencode-managed"
+	/** Path to the opencode executable for the managed backend. */
+	backendExecutable?: string
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
@@ -38,6 +47,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
 	if (controlPort !== undefined && (!Number.isInteger(controlPort) || controlPort < 0 || controlPort > 65535))
 		throw new Error(`Invalid ENGINE_CONTROL_PORT: ${env.ENGINE_CONTROL_PORT}`)
 
+	const backendRaw = env.ENGINE_BACKEND
+	const backend = backendRaw === "opencode-http" || backendRaw === "opencode-managed" ? backendRaw : undefined
+	if (backendRaw !== undefined && backend === undefined) {
+		throw new Error(`Invalid ENGINE_BACKEND: ${backendRaw} (expected opencode-http or opencode-managed)`)
+	}
+	const backendExecutable = env.ENGINE_BACKEND_EXECUTABLE
+
 	return {
 		extensionPath,
 		workspacePath: env.ENGINE_WORKSPACE ?? process.cwd(),
@@ -49,5 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
 		observationPort: observationPort ?? (observationServerUrl !== undefined ? 8082 : undefined),
 		controlEnabled,
 		controlPort: controlPort ?? 8083,
+		backend,
+		backendExecutable,
 	}
 }
