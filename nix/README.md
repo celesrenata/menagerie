@@ -26,8 +26,19 @@ darwinModules.default                   # services.menagerie — nix-darwin equi
 `menagerie-modes` lays its two profiles out in subdirectories so slugs never
 collide:
 
-- `aar/` — the AA&R v2 pack (default, 17 modes): `roomodes.yaml`, `roo/`, `tools/aar/`.
-- `repo/` — the in-repo 7-mode set: `roomodes.yaml`, `roo/`.
+- `aar/` — the AA&R v2 pack (default, 17 modes): `roomodes.yaml`, `roo/`
+  (`roo/commands` slash commands, `roo/rules` and per-mode `roo/rules-<slug>/`
+  directories, `roo/skills/`), plus `tools/aar/` helper scripts.
+- `repo/` — the in-repo 7-mode set: `roomodes.yaml`, `roo/` (`roo/commands`,
+  `roo/rules*`, `roo/skills`, `roo/guidance`).
+
+Each profile's `roomodes.yaml` declares the modes with their name, role
+definition, tool groups, and file regexes; `nix build .#menagerie-modes` (or the
+module placement below) copies that profile's `roo/` tree into `~/.roo` or a
+project root, where the extension picks up the rules/skills/commands.
+
+`nix flake.lock` is committed so consumers can pin the flake inputs (nixpkgs
+unstable + flake-utils) reproducibly.
 
 ## Quick start — build and install the vsix
 
@@ -86,7 +97,8 @@ the bundled custom modes into the user's discovery paths.
     vscode.enable = true;           # default true
     # vscode.extensionsDir = "...";  # defaults per modes.editor (~/.vscode/extensions for code)
     # vscode.removeLegacyZooCode = true;  # default true; see "Migrating from Zoo Code"
-    # installExtension = true;      # alternative: run `<editor> --install-extension <vsix> --force`
+    # installExtension = false;     # default false; set true for editors whose CLI should run
+                                    # `<editor> --install-extension <vsix> --force` instead of the copy
 
     modes = {
       enable = true;                # default true

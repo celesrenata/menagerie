@@ -6,7 +6,7 @@ This file provides guidance to agents working in `webview-ui/`.
 
 We use a complementary two-layer strategy for testing webview UI code:
 
-1. **Vitest + JSDOM (`*.test.tsx`)**: Unit, hook, state-machine, and interaction tests.
+1. **Vitest + JSDOM (`*.test.tsx` / `*.spec.tsx`)**: Unit, hook, state-machine, and interaction tests.
 2. **Playwright Story Gallery (`*.visual.tsx`)**: Visual snapshot, VS Code theme variable, layout, and shadow DOM tests.
 
 ---
