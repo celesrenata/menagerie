@@ -12,41 +12,41 @@
  * Design notes:
  * - The handler is transport-agnostic: it depends only on the
  *   `AgentExecutionBackend` contract (ADR §4), never on a concrete transport.
+ *   It stays dependency-free: it mirrors the minimal `ApiStreamChunk` /
+ *   `ModelInfo` shapes it needs locally instead of importing the VS
+ *   Code-coupled `src/` tree.
  * - Completion is derived from the server's session lifecycle (the ADR §5
  *   gate), never from assistant message text.
  * - The handler maps OpenCode's normalized events onto `ApiStreamChunk`s:
  *     - `assistant.message`  → `{ type: "text", text }`
- *     - `tool.started`       → `{ type: "tool_call", ... }` (partial)
- *     - `tool.completed`     → tool call completion
  *     - `session.failed`     → `{ type: "error", ... }`
  *     - `session.completed`  → end of stream (the Task loop treats the
  *       absence of further chunks plus a terminal session state as done).
- * - The handler does NOT re-enter Menagerie's tool loop: OpenCode owns tool
- *   execution inside its session. Menagerie's `Task` loop consumes the
- *   translated stream and, for an OpenCode-backed worker, the tool calls are
- *   surfaced as informational chunks; the authoritative work happens in the
- *   OpenCode session. This is the "delegate execution to OpenCode" mandate.
+ * - The handler does NOT re-enter Menagerie's tool loop and does NOT relay
+ *   tool lifecycle events as stream chunks: OpenCode owns tool execution
+ *   inside its session. Emitting `tool_call` chunks would make the Task loop
+ *   re-execute the same tools OpenCode is already running (double execution),
+ *   and `tool_call_start`/`tool_call_end` are not part of Menagerie's
+ *   `ApiStreamChunk` union. Tool activity remains observable through the
+ *   engine's event stream (the control plane), not the inference stream. This
+ *   is the "delegate execution to OpenCode" mandate.
+ * - `getModel` / `countTokens` exist only to satisfy the `ApiHandler` shape;
+ *   the token estimate is a dependency-free character heuristic (no tiktoken
+ *   in this package) used solely for context-management gating.
  */
 
 import type { AgentExecutionBackend, NormalizedAgentEvent } from "./index.js"
 
 /**
- * The chunk shape Menagerie's `Task` loop consumes. Mirrors
- * `src/api/transform/stream.ts` `ApiStreamChunk` without importing it (the
- * opencode-events package is dependency-free and must not reach into the
- * VS Code-coupled `src/` tree).
+ * The chunk shape Menagerie's `Task` loop consumes. Mirrors the subset of
+ * `src/api/transform/stream.ts` `ApiStreamChunk` this handler emits, without
+ * importing it (the opencode-events package is dependency-free and must not
+ * reach into the VS Code-coupled `src/` tree). Only `text` and `error`
+ * variants are produced; tool lifecycle is owned by OpenCode (see header).
  */
-export interface OpenCodeApiChunk {
-	readonly type: "text" | "tool_call" | "tool_call_start" | "tool_call_end" | "error" | "usage"
-	readonly text?: string
-	readonly toolName?: string
-	readonly callId?: string
-	readonly arguments?: string
-	readonly error?: string
-	readonly message?: string
-	readonly inputTokens?: number
-	readonly outputTokens?: number
-}
+export type OpenCodeApiChunk =
+	| { readonly type: "text"; readonly text: string }
+	| { readonly type: "error"; readonly error: string; readonly message: string }
 
 /** Options for the OpenCode-backed API handler. */
 export interface OpenCodeApiHandlerOptions {
@@ -66,6 +66,10 @@ export interface OpenCodeApiHandlerOptions {
 	readonly modelId?: string
 	/** Context window reported by `getModel()` (informational). */
 	readonly contextWindow?: number
+	/** Max output tokens reported by `getModel()` (informational). */
+	readonly maxTokens?: number
+	/** Whether the backing model supports prompt caching (reported by `getModel()`). */
+	readonly supportsPromptCache?: boolean
 	/** Called once the session is created, with its id. */
 	readonly onSessionCreated?: (sessionId: string) => void
 }
@@ -73,7 +77,8 @@ export interface OpenCodeApiHandlerOptions {
 /**
  * An `ApiHandler`-shaped object backed by an OpenCode session. It satisfies
  * the structural contract Menagerie's `Task` consumes (`createMessage`,
- * `getModel`) without importing the VS Code-coupled `ApiHandler` type.
+ * `getModel`, `countTokens`) without importing the VS Code-coupled
+ * `ApiHandler` type — the opencode-events package stays dependency-free.
  */
 export class OpenCodeApiHandler {
 	#options: OpenCodeApiHandlerOptions
@@ -89,11 +94,29 @@ export class OpenCodeApiHandler {
 		return this.#sessionId
 	}
 
-	getModel(): { id: string; info: { contextWindow: number } } {
+	getModel(): { id: string; info: { contextWindow: number; supportsPromptCache: boolean; maxTokens?: number | null } } {
 		return {
 			id: this.#options.modelId ?? this.#options.model ?? "opencode",
-			info: { contextWindow: this.#options.contextWindow ?? 200_000 },
+			info: {
+				contextWindow: this.#options.contextWindow ?? 200_000,
+				supportsPromptCache: this.#options.supportsPromptCache ?? false,
+				...(this.#options.maxTokens !== undefined ? { maxTokens: this.#options.maxTokens } : {}),
+			},
 		}
+	}
+
+	/**
+	 * Dependency-free token estimate (characters / 4) used only for
+	 * context-management gating. This package cannot pull in tiktoken, and an
+	 * OpenCode-backed worker does not expose a provider token-count endpoint,
+	 * so a conservative heuristic is the honest choice.
+	 */
+	async countTokens(content: ReadonlyArray<unknown>): Promise<number> {
+		let chars = 0
+		for (const block of content) {
+			chars += estimateBlockChars(block)
+		}
+		return Math.ceil(chars / 4)
 	}
 
 	/**
@@ -153,18 +176,18 @@ function translateEvent(event: NormalizedAgentEvent): OpenCodeApiChunk | undefin
 	switch (event.kind) {
 		case "assistant.message":
 			return { type: "text", text: event.text }
-		case "tool.started":
-			return { type: "tool_call_start", callId: event.callId, toolName: event.tool }
-		case "tool.completed":
-			return { type: "tool_call_end", callId: event.callId, toolName: event.tool }
 		case "session.failed":
-			return { type: "error", error: event.error, message: event.error }
+			return { type: "error", error: "session_failed", message: event.error }
+		case "session.cancelled":
+			return { type: "error", error: "session_cancelled", message: event.reason }
 		default:
+			// Tool lifecycle, permissions, file changes, and session bookkeeping
+			// are not part of the inference stream. OpenCode owns tool execution;
+			// these events remain observable through the engine's event stream.
 			return undefined
 	}
 }
 
-/** Whether an event ends the session (terminal lifecycle state). */
 function isTerminal(event: NormalizedAgentEvent): boolean {
 	return (
 		event.kind === "session.completed" ||
@@ -173,17 +196,29 @@ function isTerminal(event: NormalizedAgentEvent): boolean {
 	)
 }
 
-/** Extracts plain text from a message content value (string or block array). */
 function extractText(content: unknown): string | undefined {
 	if (typeof content === "string") return content
 	if (Array.isArray(content)) {
 		const parts = content
-			.filter((block): block is { readonly type: string; readonly text?: string } =>
-				typeof block === "object" && block !== null && (block as { type?: string }).type === "text",
-			)
-			.map((block) => block.text ?? "")
-			.filter((text) => text.length > 0)
+			.filter((block): block is { type: string; text?: string } => typeof block === "object" && block !== null)
+			.filter((block) => block.type === "text" && typeof block.text === "string")
+			.map((block) => block.text as string)
 		return parts.length > 0 ? parts.join("\n") : undefined
 	}
 	return undefined
+}
+
+/**
+ * Rough character count of a single Anthropic-shaped content block. Handles
+ * the shapes that carry text (text, thinking, tool_result nesting) without
+ * importing provider types.
+ */
+function estimateBlockChars(block: unknown): number {
+	if (block === null || typeof block !== "object") return 0
+	const b = block as Record<string, unknown>
+	if (typeof b.text === "string") return b.text.length
+	if (typeof b.thinking === "string") return b.thinking.length
+	if (b.content !== undefined) return estimateBlockChars(b.content)
+	if (b.input !== undefined) return JSON.stringify(b.input).length
+	return 0
 }

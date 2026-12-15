@@ -46,95 +46,168 @@ class FakeBackend implements AgentExecutionBackend {
 }
 
 describe("OpenCodeApiHandler", () => {
-	it("creates a session on first createMessage and yields text chunks", async () => {
+	it("creates a session on the first turn and emits assistant text", async () => {
 		const backend = new FakeBackend()
 		backend.script(["ses_1"], [
-			{ kind: "assistant.message", sessionId: "ses_1", text: "hello" },
+			{ kind: "session.created", sessionId: "ses_1" },
+			{ kind: "assistant.message", sessionId: "ses_1", text: "hello from opencode" },
 			{ kind: "session.completed", sessionId: "ses_1" },
 		])
 		const handler = new OpenCodeApiHandler({
 			backend,
 			taskId: "t1",
 			attempt: 1,
-			prompt: "do it",
+			prompt: "do the thing",
 		})
+
 		const chunks = []
-		for await (const chunk of handler.createMessage("sys", [{ role: "user", content: "go" }])) {
+		for await (const chunk of handler.createMessage("system", [{ role: "user", content: "do the thing" }])) {
 			chunks.push(chunk)
 		}
-		expect(backend.created).toHaveLength(1)
+
+		expect(backend.created).toEqual([{ taskId: "t1", attempt: 1, prompt: "do the thing" }])
 		expect(handler.sessionId).toBe("ses_1")
-		expect(chunks).toEqual([{ type: "text", text: "hello" }])
+		expect(chunks).toEqual([{ type: "text", text: "hello from opencode" }])
 	})
 
-	it("reports the session id via onSessionCreated", async () => {
+	it("sends follow-up prompts into the same session without recreating it", async () => {
 		const backend = new FakeBackend()
-		backend.script(["ses_9"], [{ kind: "session.completed", sessionId: "ses_9" }])
-		let captured: string | undefined
-		const handler = new OpenCodeApiHandler({
-			backend,
-			taskId: "t1",
-			attempt: 1,
-			prompt: "p",
-			onSessionCreated: (id) => {
-				captured = id
-			},
-		})
-		for await (const _ of handler.createMessage("sys", [])) void _
-		expect(captured).toBe("ses_9")
-	})
-
-	it("translates tool events into tool_call chunks", async () => {
-		const backend = new FakeBackend()
-		backend.script(
-			["ses_1"],
-			[
-				{ kind: "tool.started", sessionId: "ses_1", callId: "c1", tool: "bash" },
-				{ kind: "tool.completed", sessionId: "ses_1", callId: "c1", tool: "bash" },
-				{ kind: "session.completed", sessionId: "ses_1" },
-			],
-		)
-		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "p" })
-		const chunks = []
-		for await (const chunk of handler.createMessage("sys", [])) chunks.push(chunk)
-		expect(chunks).toEqual([
-			{ type: "tool_call_start", callId: "c1", toolName: "bash" },
-			{ type: "tool_call_end", callId: "c1", toolName: "bash" },
+		backend.script(["ses_1"], [
+			{ kind: "session.created", sessionId: "ses_1" },
+			{ kind: "assistant.message", sessionId: "ses_1", text: "first" },
+			{ kind: "session.completed", sessionId: "ses_1" },
 		])
-	})
+		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "initial" })
 
-	it("emits an error chunk on session.failed", async () => {
-		const backend = new FakeBackend()
-		backend.script(
-			["ses_1"],
-			[{ kind: "session.failed", sessionId: "ses_1", error: "boom", failureClass: "provider_error" }],
-		)
-		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "p" })
+		// First turn.
+		for await (const _ of handler.createMessage("system", [{ role: "user", content: "initial" }])) void _
+
+		// Second turn: follow-up text is sent into the existing session.
+		backend.script(["ses_1"], [
+			{ kind: "assistant.message", sessionId: "ses_1", text: "second" },
+			{ kind: "session.completed", sessionId: "ses_1" },
+		])
 		const chunks = []
-		for await (const chunk of handler.createMessage("sys", [])) chunks.push(chunk)
-		expect(chunks).toEqual([{ type: "error", error: "boom", message: "boom" }])
-	})
+		for await (const chunk of handler.createMessage("system", [
+			{ role: "user", content: "follow up please" },
+		])) {
+			chunks.push(chunk)
+		}
 
-	it("sends a follow-up prompt on subsequent createMessage calls", async () => {
-		const backend = new FakeBackend()
-		backend.script(["ses_1"], [{ kind: "session.completed", sessionId: "ses_1" }])
-		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "p" })
-		for await (const _ of handler.createMessage("sys", [{ role: "user", content: "first" }])) void _
-		for await (const _ of handler.createMessage("sys", [{ role: "user", content: "second" }])) void _
 		expect(backend.created).toHaveLength(1)
-		expect(backend.sent).toEqual([{ sessionId: "ses_1", prompt: "second" }])
+		expect(backend.sent).toEqual([{ sessionId: "ses_1", prompt: "follow up please" }])
+		expect(chunks).toEqual([{ type: "text", text: "second" }])
 	})
 
-	it("getModel reports the configured model id and context window", () => {
+	it("emits an error chunk when the session fails", async () => {
+		const backend = new FakeBackend()
+		backend.script(["ses_1"], [
+			{ kind: "session.failed", sessionId: "ses_1", error: "provider exploded", failureClass: "provider_error" },
+		])
+		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "boom" })
+
+		const chunks = []
+		for await (const chunk of handler.createMessage("system", [{ role: "user", content: "boom" }])) {
+			chunks.push(chunk)
+		}
+
+		expect(chunks).toEqual([{ type: "error", error: "session_failed", message: "provider exploded" }])
+	})
+
+	it("emits an error chunk when the session is cancelled", async () => {
+		const backend = new FakeBackend()
+		backend.script(["ses_1"], [{ kind: "session.cancelled", sessionId: "ses_1", reason: "user aborted" }])
+		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "stop" })
+
+		const chunks = []
+		for await (const chunk of handler.createMessage("system", [{ role: "user", content: "stop" }])) {
+			chunks.push(chunk)
+		}
+
+		expect(chunks).toEqual([{ type: "error", error: "session_cancelled", message: "user aborted" }])
+	})
+
+	it("does not relay tool lifecycle as stream chunks (OpenCode owns tools)", async () => {
+		// Tool execution belongs to the OpenCode session. Emitting tool_call
+		// chunks would make the Task loop re-execute them (double execution),
+		// and tool_call_start/tool_call_end are not part of ApiStreamChunk.
+		const backend = new FakeBackend()
+		backend.script(["ses_1"], [
+			{ kind: "tool.started", sessionId: "ses_1", callId: "c1", tool: "read_file" },
+			{ kind: "assistant.message", sessionId: "ses_1", text: "done" },
+			{ kind: "tool.completed", sessionId: "ses_1", callId: "c1", tool: "read_file" },
+			{ kind: "session.completed", sessionId: "ses_1" },
+		])
+		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "read the file" })
+
+		const chunks = []
+		for await (const chunk of handler.createMessage("system", [{ role: "user", content: "read the file" }])) {
+			chunks.push(chunk)
+		}
+
+		expect(chunks).toEqual([{ type: "text", text: "done" }])
+	})
+
+	it("extracts text from array-shaped content blocks", async () => {
+		const backend = new FakeBackend()
+		backend.script(["ses_1"], [
+			{ kind: "assistant.message", sessionId: "ses_1", text: "ok" },
+			{ kind: "session.completed", sessionId: "ses_1" },
+		])
+		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "initial" })
+
+		// First turn establishes the session.
+		for await (const _ of handler.createMessage("system", [{ role: "user", content: "initial" }])) void _
+
+		// Second turn with array-shaped content.
+		backend.script(["ses_1"], [
+			{ kind: "assistant.message", sessionId: "ses_1", text: "ok" },
+			{ kind: "session.completed", sessionId: "ses_1" },
+		])
+		for await (const _ of handler.createMessage("system", [
+			{ role: "user", content: [{ type: "text", text: "first part" }, { type: "text", text: "second part" }] },
+		])) {
+			void _
+		}
+
+		expect(backend.sent).toEqual([{ sessionId: "ses_1", prompt: "first part\nsecond part" }])
+	})
+
+	it("getModel reports the configured model id, context window, and prompt-cache flag", () => {
 		const backend = new FakeBackend()
 		const handler = new OpenCodeApiHandler({
 			backend,
 			taskId: "t1",
 			attempt: 1,
-			prompt: "p",
-			modelId: "claude-sonnet",
-			contextWindow: 123_456,
+			prompt: "x",
+			model: "claude-sonnet",
+			modelId: "claude-sonnet-4",
+			contextWindow: 128_000,
+			maxTokens: 8192,
+			supportsPromptCache: true,
 		})
-		expect(handler.getModel()).toEqual({ id: "claude-sonnet", info: { contextWindow: 123_456 } })
+		expect(handler.getModel()).toEqual({
+			id: "claude-sonnet-4",
+			info: { contextWindow: 128_000, supportsPromptCache: true, maxTokens: 8192 },
+		})
+	})
+
+	it("getModel falls back to defaults when nothing is configured", () => {
+		const backend = new FakeBackend()
+		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "x" })
+		expect(handler.getModel()).toEqual({
+			id: "opencode",
+			info: { contextWindow: 200_000, supportsPromptCache: false },
+		})
+	})
+
+	it("countTokens returns a positive estimate for text blocks and zero for empty content", async () => {
+		const backend = new FakeBackend()
+		const handler = new OpenCodeApiHandler({ backend, taskId: "t1", attempt: 1, prompt: "x" })
+
+		expect(await handler.countTokens([{ type: "text", text: "a".repeat(40) }])).toBe(10)
+		expect(await handler.countTokens([])).toBe(0)
+		// Non-text blocks (e.g. tool input) still contribute their serialized size.
+		expect(await handler.countTokens([{ type: "tool_use", input: { path: "a/b/c" } }])).toBeGreaterThan(0)
 	})
 })
