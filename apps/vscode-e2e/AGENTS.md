@@ -106,6 +106,7 @@ Using `toolCallId` (the `id` of the tool call emitted in turn 1) is the recommen
 - **Precise**: fires only when that exact tool call's result is in the conversation
 - **Cross-test safe**: each test's tool call ids are unique, so accumulated match counts from previous tests can't interfere
 - **Stateless**: no `sequenceIndex` needed on turn-2 fixtures — if the task makes extra API calls they'll keep getting the same `attempt_completion`
+- **Caveat**: aimock v1.16.4+ changed `toolCallId` matching to require the tool message to be the *very last* message in the request. Roo Code appends `<environment_details>` as a user message after tool results, so declarative `toolCallId` matching in JSON fixtures may not fire. When it doesn't, use a programmatic fixture with a `predicate` that checks `lastToolMsg.tool_call_id` instead (see `src/fixtures/deepseek-v4.ts` and `src/fixtures/tool-result.ts` for working examples)
 
 Example:
 
@@ -187,7 +188,7 @@ pnpm --filter @roo-code/vscode-e2e test:ci:mock
 ZAI_API_KEY=<key> TEST_FILE=zai.test pnpm --filter @roo-code/vscode-e2e test:ci
 ```
 
-When adding a new test to this suite, add a matching fixture to the `installZAiFetchInterceptor` call in `suiteSetup`. Use a short unique prefix (e.g. `"zai-glm-e2e-mytest:"`) that won't appear in `<environment_details>`.
+When adding a new test to this suite, add a matching fixture to the `installZAiFetchInterceptor` call in `suiteSetup`. Use a short unique prefix (e.g. `"zai-glm-e2e-mytest:"`) that won't appear in `<environment_details>`. Note the existing match strings end with `:` (e.g. `"zai-glm-e2e:"`), so a new prompt tag must contain one of them verbatim to be intercepted.
 
 ### Gemini (`suite/providers/gemini.test.ts`)
 
@@ -240,7 +241,7 @@ TEST_FILE=xai.test pnpm --filter @roo-code/vscode-e2e test:ci:mock
 
 When no local recording exists for a model, the interceptor falls back to hand-crafted SSE events (using a hardcoded `readCallId`). CI should use this fallback so the suite remains deterministic and does not depend on large raw provider recordings.
 
-When adding a new test to this suite, update the hand-crafted interceptor response unless the behavior specifically needs a real xAI SSE recording for local debugging. Use a short unique probe tag (e.g. `"xai-e2e:grok-4.20"`) that won't appear in `<environment_details>`.
+When adding a new test to this suite, update the hand-crafted interceptor response unless the behavior specifically needs a real xAI SSE recording for local debugging. Use a short unique probe tag (e.g. `"xai-e2e:grok-4.5"`) that won't appear in `<environment_details>`. The probe tag and file name are derived from the model id (`xai-e2e:${modelId}`, `xai-e2e-${modelId}.txt`), and the interceptor only treats requests whose last user message contains `xai-e2e:` as suite traffic.
 
 ### DeepSeek V4 (`suite/providers/deepseek-v4.test.ts`)
 
@@ -260,16 +261,20 @@ USE_MOCK=true TEST_FILE=deepseek-v4.test pnpm --filter @roo-code/vscode-e2e test
 
 ## Tests that use a non-default provider
 
-If your test calls `api.setConfiguration({ apiProvider: "anthropic", ... })`, point aimock at the
-Anthropic endpoint by passing `anthropicBaseUrl: aimockUrl` (without a `/v1` suffix — aimock
-appends the path itself):
+If your test calls `api.setConfiguration({ apiProvider: "anthropic", ... })`, point the Anthropic client at a local proxy that forwards to aimock — pass `anthropicBaseUrl` (without a `/v1` suffix) and use the proxy URL there:
 
 ```typescript
-await api.setConfiguration({
-	apiProvider: "anthropic" as const,
-	apiKey: aimockUrl && !isRecord ? "mock-key" : process.env.ANTHROPIC_API_KEY!,
-	apiModelId: "claude-opus-4-7",
-	...(aimockUrl && { anthropicBaseUrl: aimockUrl }),
+// The anthropic-opus-4-7 suite wraps a local forwarding proxy (withAnthropicProxy)
+// around aimock so it can capture raw request shapes; aimock itself serves
+// /v1/messages natively and forwards the real x-api-key in record mode.
+await withAnthropicProxy(captureBaseUrl, async ({ proxyUrl }) => {
+	await api.setConfiguration({
+		apiProvider: providerIdentifiers.anthropic,
+		apiKey: aimockUrl && !isRecord ? "mock-key" : process.env.ANTHROPIC_API_KEY!,
+		apiModelId: "claude-opus-4-7",
+		anthropicBaseUrl: proxyUrl,
+	})
+	// ...
 })
 ```
 

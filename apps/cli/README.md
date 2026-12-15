@@ -96,8 +96,8 @@ In interactive mode:
 
 - Tool executions are auto-approved
 - Commands are auto-approved
-- Followup questions show suggestions with a 60-second timeout, then auto-select the first suggestion
 - Browser and MCP actions are auto-approved
+- Followup questions show suggestions with a 60-second countdown, then auto-select the first suggestion (the countdown only runs when the question has suggestions; it is canceled if you navigate or switch to custom input)
 
 ### Approval-Required Mode (`--require-approval`)
 
@@ -109,7 +109,7 @@ roo "Refactor the utils.ts file" --require-approval -w ~/Documents/my-project
 
 In approval-required mode:
 
-- Tool, command, browser, and MCP actions prompt for yes/no approval
+- Tool, command, and MCP actions prompt for yes/no approval
 - Followup questions wait for manual input (no auto-timeout)
 
 ### Print Mode (`--print`)
@@ -126,7 +126,7 @@ roo --print --create-with-session-id 018f7fc8-7c96-7f7c-98aa-2ec4ff7f6d87 "Summa
 
 ### Stdin Stream Mode (`--stdin-prompt-stream`)
 
-For programmatic control (one process, multiple prompts), use `--stdin-prompt-stream` with `--print`.
+For programmatic control (one process, multiple prompts), use `--stdin-prompt-stream` with `--print` and `--output-format stream-json`. Stdin must be piped (a TTY is rejected), and a positional prompt or `--prompt-file` cannot be combined with this mode.
 Send NDJSON commands via stdin:
 
 ```bash
@@ -158,20 +158,24 @@ If you never used Roo Code Router, you can ignore this section entirely.
 | --------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------- |
 | `[prompt]`                              | Your prompt (positional argument, optional)                                             | None                        |
 | `--prompt-file <path>`                  | Read prompt from a file instead of command line argument                                | None                        |
-| `--create-with-session-id <session-id>` | Create a new task using the provided session ID (UUID)                                  | None                        |
+| `--create-with-session-id <session-id>` | Create a new task using the provided session ID (UUID; must be a valid UUID)            | None                        |
+| `--session-id <session-id>`             | Resume a specific task by session ID (must be a UUID; cannot be combined with a prompt) | None                        |
+| `-c, --continue`                        | Resume the most recent task in the current workspace (cannot be combined with a prompt) | `false`                     |
 | `-w, --workspace <path>`                | Workspace path to operate in                                                            | Current directory           |
 | `-p, --print`                           | Print response and exit (non-interactive mode)                                          | `false`                     |
-| `--stdin-prompt-stream`                 | Read NDJSON control commands from stdin (requires `--print`)                            | `false`                     |
+| `--stdin-prompt-stream`                 | Read NDJSON control commands from stdin (requires `--print` and `--output-format stream-json`) | `false`                |
+| `--signal-only-exit`                    | Do not exit on normal completion/errors; only terminate on SIGINT/SIGTERM (requires `--stdin-prompt-stream`) | `false`      |
 | `-e, --extension <path>`                | Path to the extension bundle directory                                                  | Auto-detected               |
 | `-d, --debug`                           | Enable debug output (includes detailed debug information, prompts, paths, etc)          | `false`                     |
 | `-a, --require-approval`                | Require manual approval before actions execute                                          | `false`                     |
 | `-k, --api-key <key>`                   | API key for the LLM provider                                                            | From env var                |
-| `--provider <provider>`                 | API provider (anthropic, openai-native, gemini, openrouter, vercel-ai-gateway)          | `openrouter`                |
+| `--provider <provider>`                 | API provider (anthropic, openai-native, gemini, openrouter, vercel-ai-gateway, openai)  | `openrouter`                |
 | `-m, --model <model>`                   | Model to use                                                                            | `anthropic/claude-opus-4.6` |
 | `--mode <mode>`                         | Mode to start in (code, architect, ask, debug, etc.)                                    | `code`                      |
 | `--terminal-shell <path>`               | Absolute shell path for inline terminal command execution                               | Auto-detected shell         |
-| `-r, --reasoning-effort <effort>`       | Reasoning effort level (unspecified, disabled, none, minimal, low, medium, high, xhigh) | `medium`                    |
+| `-r, --reasoning-effort <effort>`       | Reasoning effort level (unspecified, disabled, none, minimal, low, medium, high, xhigh, max) | `medium`               |
 | `--consecutive-mistake-limit <n>`       | Consecutive error/repetition limit before guidance prompt (`0` disables the limit)      | `10`                        |
+| `--exit-on-error`                       | Exit on API request errors instead of retrying                                          | `false`                     |
 | `--ephemeral`                           | Run without persisting state (uses temporary storage)                                   | `false`                     |
 | `--oneshot`                             | Exit upon task completion                                                               | `false`                     |
 | `--output-format <format>`              | Output format with `--print`: `text`, `json`, or `stream-json`                          | `text`                      |
@@ -182,6 +186,17 @@ If you never used Roo Code Router, you can ignore this section entirely.
 | ----------------- | ------------------------------------ |
 | `roo auth logout` | Clear a stored legacy Roo auth token |
 | `roo auth status` | Show legacy Roo token status         |
+
+## List Commands
+
+| Command                    | Description                          |
+| -------------------------- | ------------------------------------ |
+| `roo list commands`        | List available slash commands        |
+| `roo list modes`           | List available modes                 |
+| `roo list models`          | List available models                |
+| `roo list sessions`        | List task sessions for the workspace |
+
+All list subcommands accept `-w, --workspace`, `-e, --extension`, `-k, --api-key`, `--format json|text` (default `json`), and `-d, --debug`.
 
 ## Environment Variables
 
@@ -194,6 +209,22 @@ The CLI will look for API keys in environment variables if not provided via `--a
 | openrouter        | `OPENROUTER_API_KEY`        |
 | gemini            | `GOOGLE_API_KEY`            |
 | vercel-ai-gateway | `VERCEL_AI_GATEWAY_API_KEY` |
+| openai            | `OPENAI_COMPATIBLE_API_KEY` |
+
+### OpenAI-compatible provider (OmniRoute)
+
+`--provider openai` talks to an OpenAI-compatible server. Two environment
+variables configure the connection (there are no dedicated CLI flags):
+
+- `OPENAI_BASE_URL` — the server root URL (set as `openAiBaseUrl` on the provider settings)
+- `OMNIROUTE=1` — marks the connection as OmniRoute (sets `openAiIsOmniRoute`, which enables the OmniRoute integration)
+
+```bash
+OPENAI_COMPATIBLE_API_KEY=sk-... \
+OPENAI_BASE_URL=https://omniroute.example.com \
+OMNIROUTE=1 \
+roo --provider openai --model <model-id> "What is this project?"
+```
 
 ## Architecture
 
@@ -250,10 +281,10 @@ pnpm check-types
 pnpm lint
 ```
 
-By default the dev script still points `ROO_CODE_PROVIDER_URL` at `http://localhost:8080/proxy` for local extension-host development. The CLI provider selection itself should use a non-Router provider such as OpenRouter. To point the backend URL at production instead, override the environment variable:
+The `dev` script targets the production Roo endpoints, while `dev:local` points `ROO_AUTH_BASE_URL`, `ROO_SDK_BASE_URL`, and `ROO_CODE_PROVIDER_URL` at localhost services for local development. The CLI provider selection itself should use a non-Router provider such as OpenRouter. Override any of those environment variables inline to point at different backends:
 
 ```bash
-ROO_CODE_PROVIDER_URL=https://api.roocode.com/proxy pnpm dev --provider openrouter --api-key $OPENROUTER_API_KEY --print "Hello"
+ROO_CODE_PROVIDER_URL=http://localhost:8080/proxy pnpm dev --provider openrouter --api-key $OPENROUTER_API_KEY --print "Hello"
 ```
 
 ## Releasing

@@ -56,7 +56,6 @@ These require user action to continue:
 | `tool`                  | Wants to edit/create/delete files | Approve or Reject |
 | `command`               | Wants to run a terminal command   | Approve or Reject |
 | `followup`              | Asking a question                 | Text answer       |
-| `browser_action_launch` | Wants to use the browser          | Approve or Reject |
 | `use_mcp_server`        | Wants to use an MCP server        | Approve or Reject |
 
 ### 2. Idle Asks → `IDLE` state
@@ -191,7 +190,7 @@ The **single source of truth** for agent state, including the current mode. It:
 ```typescript
 const client = new ExtensionClient({
 	sendMessage: (msg) => extensionHost.sendToExtension(msg),
-	debug: true, // Writes to ~/.roo/cli-debug.log
+	debug: true, // Logs parse failures to stdout; the ExtensionHost separately enables file-based logging (~/.roo/cli-debug.log) when --debug is passed
 })
 
 // Query state at any time
@@ -224,6 +223,7 @@ interface StoreState {
 	messages: ClineMessage[] // The raw message array
 	agentState: AgentStateInfo // Computed state
 	isInitialized: boolean // Have we received any state?
+	lastUpdatedAt: number // Last time state was updated
 	currentMode: string | undefined // Current mode (e.g., "code", "architect")
 }
 ```
@@ -242,7 +242,7 @@ Routes asks to appropriate handlers:
 
 - Uses type guards: `isIdleAsk()`, `isInteractiveAsk()`, etc.
 - Coordinates between `OutputManager` and `PromptManager`
-- By default, the CLI auto-approves tool/command/browser/MCP actions
+- By default, the CLI auto-approves tool/command/MCP actions
 - In `--require-approval` mode, those actions prompt for manual approval
 
 ### OutputManager
@@ -263,38 +263,23 @@ Handles user input:
 
 ## Response Messages
 
-When the agent is waiting, send these responses:
+When the agent is waiting, send these responses via the `ExtensionClient` API (each method sends the corresponding `WebviewMessage`):
 
 ```typescript
-// Approve an action (tool, command, browser, MCP)
-client.sendMessage({
-	type: "askResponse",
-	askResponse: "yesButtonClicked",
-})
+// Approve an action (tool, command, MCP)
+client.approve() // sends { type: "askResponse", askResponse: "yesButtonClicked" }
 
 // Reject an action
-client.sendMessage({
-	type: "askResponse",
-	askResponse: "noButtonClicked",
-})
+client.reject() // sends { type: "askResponse", askResponse: "noButtonClicked" }
 
 // Answer a question
-client.sendMessage({
-	type: "askResponse",
-	askResponse: "messageResponse",
-	text: "My answer here",
-})
+client.respond("My answer here") // sends { type: "askResponse", askResponse: "messageResponse", text: "My answer here" }
 
 // Start a new task
-client.sendMessage({
-	type: "newTask",
-	text: "Build a web app",
-})
+client.newTask("Build a web app") // sends { type: "newTask", text: "Build a web app" }
 
 // Cancel current task
-client.sendMessage({
-	type: "cancelTask",
-})
+client.cancelTask() // sends { type: "cancelTask" }
 ```
 
 ## Type Guards
