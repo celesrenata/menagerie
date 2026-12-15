@@ -347,18 +347,29 @@ export function refreshPublishedCatalogIfStale(serverUrl: string | undefined, ap
  * Resolve the effective context window for an OmniRoute route id.
  *
  * Precedence (Requirements 13.2-13.5, 13.7, 13.8), highest wins:
- *   1. the route's `contextWindow` from the LAST SUCCESSFUL published catalog for
- *      the profile's saved `serverUrl` (the served value is authoritative — the
- *      route *is* the model, so the real `--max-model-len` / `num_ctx` drives
- *      auto-condense);
- *   2. else the built-in constant map `OMNIROUTE_ROUTE_CONTEXT_WINDOWS` (kept only
- *      as a fallback for a route not yet seen in a published catalog, Req 13.3);
+ *   1. the built-in constant map `OMNIROUTE_ROUTE_CONTEXT_WINDOWS` WHEN the route
+ *      is present there. A route in this map is a deliberate pin: the serving
+ *      config it was measured from (`--max-model-len` / `num_ctx`) is known and
+ *      must not be silently overridden. For the reader routes this is also what
+ *      keeps the window off OmniRoute's combo `context_length`, which also drives
+ *      reactive compaction (see the map comment above `OMNIROUTE_ROUTE_CONTEXT_WINDOWS`).
+ *   2. else the route's `contextWindow` from the LAST SUCCESSFUL published catalog
+ *      for the profile's saved `serverUrl`. The served value is authoritative for a
+ *      route the static map does NOT pin — the route *is* the model, so its real
+ *      `--max-model-len` / `num_ctx` drives auto-condense (Req 13.2).
  *   3. else the profile's own `customContextWindow`;
  *   4. else `OMNIROUTE_DEFAULT_CONTEXT_WINDOW` (128k, Req 13.4).
  *
+ * The static map therefore takes precedence over the published catalog for any
+ * route it pins, and the published catalog fills the gap for every other route.
+ * This inverts the original "catalog first" order (Requirements 13.2-13.3): a
+ * stale or compaction-inflated catalog value could no longer shrink a deliberately
+ * pinned route's window and make auto-condense fire far below the real served
+ * window (the reader-route regression). Unpinned routes are unchanged.
+ *
  * `serverUrl` is the profile's saved server root; it keys the per-URL cache
- * (Requirement 13.7). When omitted (older call sites), only the static-map/profile/
- * default fallback is consulted — behavior identical to before published metadata.
+ * (Requirement 13.7). When omitted (older call sites), the published-catalog step
+ * is skipped — behavior identical to the static-map/profile/default fallback.
  *
  * This read NEVER performs I/O and never awaits — refreshing is the separate,
  * non-blocking `refreshPublishedCatalogIfStale`, so resolving a window cannot
@@ -369,6 +380,14 @@ export function resolveOmniRouteContextWindow(
 	customContextWindow?: number,
 	serverUrl?: string,
 ): number | undefined {
+	// 1. A deliberately-pinned route (present in the static map) always wins. The
+	// published catalog must not override a serving config we measured and pinned.
+	const mapped = OMNIROUTE_ROUTE_CONTEXT_WINDOWS[routeId]
+	if (typeof mapped === "number") {
+		return mapped
+	}
+
+	// 2. Unpinned route: the last successful published catalog is authoritative.
 	const key = serverUrl?.trim()
 	if (key) {
 		const published = publishedCatalogCache.get(key)?.contextWindows[routeId]
@@ -377,15 +396,12 @@ export function resolveOmniRouteContextWindow(
 		}
 	}
 
-	const mapped = OMNIROUTE_ROUTE_CONTEXT_WINDOWS[routeId]
-	if (typeof mapped === "number") {
-		return mapped
-	}
-
+	// 3. Profile's own window.
 	if (typeof customContextWindow === "number") {
 		return customContextWindow
 	}
 
+	// 4. Sane default.
 	return OMNIROUTE_DEFAULT_CONTEXT_WINDOW
 }
 

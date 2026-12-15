@@ -398,18 +398,43 @@ describe("resolveOmniRouteContextWindow", () => {
 
 	describe("precedence with a published catalog", () => {
 		const serverUrl = "https://omniroute.example"
+		// A route deliberately ABSENT from OMNIROUTE_ROUTE_CONTEXT_WINDOWS: the static
+		// map only pins routes it lists, so the published catalog is authoritative for
+		// anything else.
+		const unpinnedRoute = "hybrid/unpublished"
 
-		it("prefers the published window over the constant, profile, and 128k", async () => {
+		it("prefers the published window for an UNPINNED route over the profile and 128k", async () => {
 			__setPublishedCatalogDeps({
 				now: () => 1_000_000,
 				fetchCatalog: vi.fn().mockResolvedValue({
 					status: "connected",
-					// hybrid/code is 163840 in the static map; the published catalog overrides it.
-					entries: [{ id: "hybrid/code", contextWindow: 32768 }],
+					entries: [{ id: unpinnedRoute, contextWindow: 32768 }],
 				}),
 			})
 			refreshPublishedCatalogIfStale(serverUrl)
-			await vi.waitFor(() => expect(resolveOmniRouteContextWindow("hybrid/code", 999, serverUrl)).toBe(32768))
+			await vi.waitFor(() => expect(resolveOmniRouteContextWindow(unpinnedRoute, 999, serverUrl)).toBe(32768))
+		})
+
+		it("does NOT let a published window override a PINNED route (static map wins)", async () => {
+			// The reader-route regression guard: hybrid/code (262144) and the reader
+			// routes (65536) are deliberate serving-config pins. A stale or
+			// compaction-inflated catalog value must not shrink them and make
+			// auto-condense fire far below the real served window.
+			__setPublishedCatalogDeps({
+				now: () => 1_000_000,
+				fetchCatalog: vi.fn().mockResolvedValue({
+					status: "connected",
+					entries: [
+						{ id: "hybrid/code", contextWindow: 32768 },
+						{ id: "hybrid/reader", contextWindow: 100000 },
+					],
+				}),
+			})
+			refreshPublishedCatalogIfStale(serverUrl)
+			await vi.waitFor(() => {
+				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(262144)
+				expect(resolveOmniRouteContextWindow("hybrid/reader", undefined, serverUrl)).toBe(65536)
+			})
 		})
 
 		it("falls through to the constant when the published catalog lacks the route", async () => {
@@ -421,7 +446,7 @@ describe("resolveOmniRouteContextWindow", () => {
 				}),
 			})
 			refreshPublishedCatalogIfStale(serverUrl)
-			// hybrid/code is absent from the published catalog -> constant map (163840).
+			// hybrid/code is absent from the published catalog -> constant map (262144).
 			await vi.waitFor(() =>
 				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(262144),
 			)
@@ -467,33 +492,39 @@ describe("resolveOmniRouteContextWindow", () => {
 		})
 
 		it("refreshes in the background when stale >60 min and the first read uses the old value", async () => {
+			// An UNPINNED route: the published catalog is authoritative for it, so the
+			// cached old/new values are what a read returns (a pinned route would always
+			// resolve to its static-map window regardless of the catalog).
+			const route = "hybrid/unpublished"
 			let clock = 1_000_000
 			const fetchCatalog = vi
 				.fn()
-				.mockResolvedValueOnce({ status: "connected", entries: [{ id: "hybrid/code", contextWindow: 50000 }] })
-				.mockResolvedValueOnce({ status: "connected", entries: [{ id: "hybrid/code", contextWindow: 60000 }] })
+				.mockResolvedValueOnce({ status: "connected", entries: [{ id: route, contextWindow: 50000 }] })
+				.mockResolvedValueOnce({ status: "connected", entries: [{ id: route, contextWindow: 60000 }] })
 			__setPublishedCatalogDeps({ now: () => clock, fetchCatalog })
 
 			refreshPublishedCatalogIfStale(serverUrl)
 			await vi.waitFor(() =>
-				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(50000),
+				expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(50000),
 			)
 
 			// Advance 61 minutes: now stale. The refresh is fire-and-forget, so the read
 			// taken on this same tick still returns the OLD cached value (no first-request delay).
 			clock += 61 * 60 * 1000
 			refreshPublishedCatalogIfStale(serverUrl)
-			expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(50000)
+			expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(50000)
 
 			// A later read, after the background fetch resolves, gets the fresh value.
 			await vi.waitFor(() =>
-				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(60000),
+				expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(60000),
 			)
 			expect(fetchCatalog).toHaveBeenCalledTimes(2)
 		})
 
 		it("does not stack concurrent refreshes for the same server URL", async () => {
 			const clock = 1_000_000
+			// An unpinned route so the published value is what a read returns.
+			const route = "hybrid/unpublished"
 			let resolveFetch: ((value: unknown) => void) | undefined
 			const fetchCatalog = vi.fn().mockImplementation(
 				() =>
@@ -507,9 +538,9 @@ describe("resolveOmniRouteContextWindow", () => {
 			refreshPublishedCatalogIfStale(serverUrl)
 			expect(fetchCatalog).toHaveBeenCalledTimes(1)
 
-			resolveFetch?.({ status: "connected", entries: [{ id: "hybrid/code", contextWindow: 50000 }] })
+			resolveFetch?.({ status: "connected", entries: [{ id: route, contextWindow: 50000 }] })
 			await vi.waitFor(() =>
-				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(50000),
+				expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(50000),
 			)
 		})
 	})
@@ -519,15 +550,17 @@ describe("resolveOmniRouteContextWindow", () => {
 
 		it("retains the prior window when a stale refresh errors", async () => {
 			let clock = 1_000_000
+			// An unpinned route so the published value is what a read returns.
+			const route = "hybrid/unpublished"
 			const fetchCatalog = vi
 				.fn()
-				.mockResolvedValueOnce({ status: "connected", entries: [{ id: "hybrid/code", contextWindow: 50000 }] })
+				.mockResolvedValueOnce({ status: "connected", entries: [{ id: route, contextWindow: 50000 }] })
 				.mockResolvedValueOnce({ status: "error", entries: [], error: "boom" })
 			__setPublishedCatalogDeps({ now: () => clock, fetchCatalog })
 
 			refreshPublishedCatalogIfStale(serverUrl)
 			await vi.waitFor(() =>
-				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(50000),
+				expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(50000),
 			)
 
 			clock += 61 * 60 * 1000
@@ -535,27 +568,29 @@ describe("resolveOmniRouteContextWindow", () => {
 			await vi.waitFor(() => expect(fetchCatalog).toHaveBeenCalledTimes(2))
 
 			// The error response did not overwrite the cache: the last successful window stands.
-			expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(50000)
+			expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(50000)
 		})
 
 		it("retains the prior window when a stale refresh throws", async () => {
 			let clock = 1_000_000
+			// An unpinned route so the published value is what a read returns.
+			const route = "hybrid/unpublished"
 			const fetchCatalog = vi
 				.fn()
-				.mockResolvedValueOnce({ status: "connected", entries: [{ id: "hybrid/code", contextWindow: 50000 }] })
+				.mockResolvedValueOnce({ status: "connected", entries: [{ id: route, contextWindow: 50000 }] })
 				.mockRejectedValueOnce(new Error("network down"))
 			__setPublishedCatalogDeps({ now: () => clock, fetchCatalog })
 
 			refreshPublishedCatalogIfStale(serverUrl)
 			await vi.waitFor(() =>
-				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(50000),
+				expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(50000),
 			)
 
 			clock += 61 * 60 * 1000
 			refreshPublishedCatalogIfStale(serverUrl)
 			await vi.waitFor(() => expect(fetchCatalog).toHaveBeenCalledTimes(2))
 
-			expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(50000)
+			expect(resolveOmniRouteContextWindow(route, undefined, serverUrl)).toBe(50000)
 		})
 
 		it("ignores an empty-key server URL and never fetches", () => {

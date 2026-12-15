@@ -683,15 +683,25 @@ grew in these areas:
 - **Route context windows** (`src/api/providers/omniroute.ts`,
   `OMNIROUTE_ROUTE_CONTEXT_WINDOWS` + `resolveOmniRouteContextWindow`):
   Menagerie now measures auto-condense against a per-route served window
-  instead of the flat 128k sane default. Precedence: last-successful published
-  catalog for the profile's server URL → the built-in constant map (e.g.
-  `hybrid/code` 262,144; `hybrid/planner` 163,840; reader routes 65,536 on
-  Granite 4.2 8B — corrected from 147,456 in `dd1dee5ab`;
-  `experimental/inkling`/`experimental/inkling-code` opt-in routes publish the
-  163,840-token slot window, `f8c416110`) → the profile's custom window →
-  `OMNIROUTE_DEFAULT_CONTEXT_WINDOW` (128,000). A task-start read kicks a
-  non-blocking `refreshPublishedCatalogIfStale` (>60 min stale) — the first
-  request is never delayed.
+  instead of the flat 128k sane default. Precedence (as of the reader-route
+  compaction fix): the built-in constant map **first** for any route it pins
+  (e.g. `hybrid/code` 262,144; `hybrid/planner` 163,840; reader routes 65,536
+  on Granite 4.2 8B — corrected from 147,456 in `dd1dee5ab`;
+  `experimental/inkling`/`experimental/inkling-code` opt-in routes 163,840,
+  `f8c416110`) → the last-successful published catalog for the profile's server
+  URL (authoritative only for a route the map does NOT pin) → the profile's
+  custom window → `OMNIROUTE_DEFAULT_CONTEXT_WINDOW` (128,000). A task-start
+  read kicks a non-blocking `refreshPublishedCatalogIfStale` (>60 min stale) —
+  the first request is never delayed.
+
+  > **Reader-route compaction fix:** the original order put the published
+  > catalog ahead of the constant map, so a combo `context_length` that also
+  > drives OmniRoute's reactive compaction could publish a window that shrank a
+  > deliberately-pinned route (the reader routes) and made auto-condense fire
+  > far below the real served window — compressing at ~80k against a much
+  > larger model window. The static map now wins for pinned routes; the catalog
+  > still fills unpinned routes. See the map comment above
+  > `OMNIROUTE_ROUTE_CONTEXT_WINDOWS`.
 - **Prompt caching** (`65674ebea`, `src/api/providers/openai.ts`): OmniRoute
   profiles get `supportsPromptCache: true` unless the profile's custom model
   info sets it explicitly, so `cache_control` markers ride every OmniRoute

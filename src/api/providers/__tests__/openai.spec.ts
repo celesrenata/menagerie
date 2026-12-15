@@ -1344,11 +1344,13 @@ describe("OpenAiHandler", () => {
 
 		// Route-aware context windows: auto-condense must measure against the route's real
 		// served window (vLLM --max-model-len / ollama num_ctx), not the flat sane default.
+		// Values mirror OMNIROUTE_ROUTE_CONTEXT_WINDOWS (code 262144 on the qwen27b 5090;
+		// planner 163840 on the M5 Max; reader 65536 on Granite 4.2 8B; m5-reader 32768).
 		it.each([
-			["hybrid/code", 163840],
-			["pool/tier1/code", 163840],
-			["hybrid/planner", 262144],
-			["hybrid/reader", 32768],
+			["hybrid/code", 262144],
+			["pool/tier1/code", 262144],
+			["hybrid/planner", 163840],
+			["hybrid/reader", 65536],
 			["local/m5-reader", 32768],
 		])("applies the served context window %s -> %d for OmniRoute profiles", (routeId, expected) => {
 			const omniRoute = new OpenAiHandler({
@@ -1370,15 +1372,16 @@ describe("OpenAiHandler", () => {
 		})
 
 		it("uses the served window for a known route even when the profile default is larger", () => {
-			// The route IS the model: a 9B reader serves 32768 regardless of a boilerplate
-			// 128k/131k profile default, so auto-condense must measure against 32768.
+			// The route IS the model: the Granite reader serves 65536 regardless of a
+			// boilerplate 128k/131k profile default, so auto-condense must measure
+			// against the pinned 65536, not the profile window.
 			const omniRoute = new OpenAiHandler({
 				...mockOptions,
 				openAiIsOmniRoute: true,
 				openAiModelId: "hybrid/reader",
 				openAiCustomModelInfo: { ...openAiModelInfoSaneDefaults, contextWindow: 131_072 },
 			})
-			expect(omniRoute.getModel().info.contextWindow).toBe(32768)
+			expect(omniRoute.getModel().info.contextWindow).toBe(65536)
 		})
 
 		it("leaves an unknown OmniRoute route on its profile/default window", () => {

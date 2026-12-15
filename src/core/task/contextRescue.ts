@@ -242,8 +242,9 @@ export interface RouteWindow {
 }
 
 /**
- * Tier-1 OmniRoute routes with a known role, with their served context windows. Published catalog
- * entries win over the built-in map, matching `resolveOmniRouteContextWindow`.
+ * Tier-1 OmniRoute routes with a known role, with their served context windows. The built-in map
+ * wins for a route it pins; the published catalog fills unpinned routes — matching
+ * `resolveOmniRouteContextWindow`. Both the map keys and any catalog-only route are considered.
  */
 export function listTier1RouteWindows(serverUrl: string | undefined): RouteWindow[] {
 	const routes = new Set<string>(Object.keys(OMNIROUTE_ROUTE_CONTEXT_WINDOWS))

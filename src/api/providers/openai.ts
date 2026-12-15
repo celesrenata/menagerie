@@ -335,11 +335,12 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 		}
 		// Route-aware context window: when this is an OmniRoute profile, measure auto-condense
 		// against the route's real served window instead of the flat sane default. Precedence is
-		// the LAST SUCCESSFUL published catalog for this profile's server URL, then the built-in
-		// constant map, then the profile's own window, then 128k (resolveOmniRouteContextWindow).
-		// A task-start read also kicks a background catalog refresh when the cached copy is stale
-		// (>60 min); it never delays this request — the first request uses whatever is cached and a
-		// later request picks up the fresh window.
+		// the built-in constant map (a deliberately-pinned route's measured serving window wins,
+		// so a stale/compaction-inflated catalog value can't shrink it), then the LAST SUCCESSFUL
+		// published catalog for an unpinned route, then the profile's own window, then 128k
+		// (resolveOmniRouteContextWindow). A task-start read also kicks a background catalog
+		// refresh when the cached copy is stale (>60 min); it never delays this request — the
+		// first request uses whatever is cached and a later request picks up the fresh window.
 		if (isOmni) {
 			const serverUrl = this.options.openAiBaseUrl
 			refreshPublishedCatalogIfStale(serverUrl, this.options.openAiApiKey)
