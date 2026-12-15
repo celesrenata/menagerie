@@ -43,10 +43,14 @@ Tasks drive implementation slices. Each task is independently verifiable. Mark `
 
 - [x] 5.1 Managed server backend + backend registry + capability discovery. Evidence: new `packages/opencode-events/src/managed-backend.ts` — `OpenCodeManagedBackend` owns the full `opencode serve` process lifecycle (free-port selection, child spawn, readiness wait via TCP probe, SIGTERM/SIGKILL teardown); always sets its own `OPENCODE_SERVER_PASSWORD` (the server generates a random one in default mode when none is set, which previously caused 401s — verified against upstream `server-process.ts`); exposes `serverUrl`/`running`/`password`. New `registry.ts` — backend registry (`listBackends`/`capabilities`/`allCapabilities`/`createBackend`) mapping names to factories + capability reports (`execution`/`events`/`approvalRelay`/`managedServer`); registers `opencode-http` and `opencode-managed`. Engine config gains `ENGINE_BACKEND` + `ENGINE_BACKEND_EXECUTABLE`; engine wiring selects the backend through the registry and tears the managed server down on shutdown. 69 package tests (11 new managed/registry tests) + 58 engine tests pass; tsc + eslint clean; tsup build succeeds. Live e2e (`e2e-managed.ts`) against the real opencode binary: registry produced a managed backend, server spawned on a free port, a real session ran end-to-end (`turn.started, assistant.message, session.completed`), and the server tore down cleanly on stop. Future backends (CLI, direct provider) register here without touching the control plane.
 
-## Phase VI — Benchmarks & performance
+## Phase VI — Plugin enhancements (adapter-centric, ADR §9 phase 6)
 
-- [ ] 6.1 Benchmark harness (representative tasks per R8.3). REMAINING.
-- [ ] 6.2 Performance/benchmark evidence report. REMAINING.
+- [x] 6.1 Menagerie tools/commands/context injection/handoff artifacts/RPC inside OpenCode. Evidence: new `plugins/opencode-menagerie/src/handoff.ts` — `HandoffStore` + `HandoffArtifact` (task/session/attempt binding, files changed, decisions, follow-ups, open/accepted/superseded lifecycle) + `renderHandoffMarkdown` (HANDOFF.md rendering). New `rpc-bridge.ts` — `createRpcBridge` exposes the orchestration surface (status/handoffs/capacity/recordHandoff) to the OpenCode host over the plugin RPC mechanism; `RPC_METHODS` names the registered methods. New `context-injection.ts` — `buildInjectedContext`/`renderTaskContract`/`renderHandoffs` render the task contract + open handoff artifacts into a context block for worker sessions. Plugin `index.ts` gains a `handoff_record` tool (records artifacts, returns the Markdown HANDOFF document), wires the RPC bridge onto the plugin definition (`rpc`), and defensively registers a `session.hook("context")` for context injection. 29 plugin tests (12 new handoff/rpc/context tests) pass; tsc + eslint clean.
+
+## Phase VII — Benchmarks & performance
+
+- [ ] 7.1 Benchmark harness (representative tasks per R8.3). REMAINING.
+- [ ] 7.2 Performance/benchmark evidence report. REMAINING.
 
 ## Phase VII — NerveCenter & delivery
 

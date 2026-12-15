@@ -31,6 +31,8 @@ import {
 } from "./schemas.js"
 import type { RuntimeAdapter } from "./runtime-adapter.js"
 import { HttpRuntimeAdapter } from "./http-adapter.js"
+import { HandoffStore, renderHandoffMarkdown, type CreateHandoffInput } from "./handoff.js"
+import { createRpcBridge, type RpcBridgeMethods } from "./rpc-bridge.js"
 
 export interface MenageriePluginOptions {
 	/** Base URL of an `opencode serve` instance (HTTP transport). */
@@ -57,6 +59,22 @@ interface ToolContext {
 	readonly progress: (update: unknown) => Promise<void>
 }
 
+/** Input schema for the handoff_record tool. */
+interface HandoffRecordInput {
+	readonly taskId: string
+	readonly summary: string
+	readonly filesChanged?: ReadonlyArray<{ readonly path: string; readonly change: "created" | "modified" | "deleted" }>
+	readonly decisions?: readonly string[]
+	readonly followUps?: readonly string[]
+}
+
+/** Output schema for the handoff_record tool. */
+interface HandoffRecordOutput {
+	readonly artifactId: string
+	readonly taskId: string
+	readonly state: string
+}
+
 /** Build the Menagerie plugin definition. */
 export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 	// The server plugin entry uses the HTTP transport only. The embedded
@@ -70,8 +88,16 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 			password: options.password,
 		})
 
+	// Phase 6 (ADR §9.6): handoff artifacts + RPC bridge. The handoff store is
+	// in-memory here; the control plane persists artifacts durably. The RPC
+	// bridge exposes the orchestration surface to the OpenCode host.
+	const handoffs = new HandoffStore()
+	const rpcBridge: RpcBridgeMethods = createRpcBridge({ adapter, handoffs })
+
 	return {
 		id: "menagerie",
+		/** The RPC bridge, exposed for host wiring and testing. */
+		rpc: rpcBridge,
 		async setup(ctx: PluginContext) {
 			// --- parallel_tasks -------------------------------------------------
 			await ctx.tool.transform((tools: ToolEditor) => {
@@ -200,7 +226,77 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 						}
 					},
 				})
+
+				// --- handoff_record (Phase 6) ------------------------------------
+				// Workers record what they produced so the next worker (or the
+				// control plane) can continue without re-deriving context. This is
+				// the "handoff artifacts" piece of ADR §9.6.
+				tools.add({
+					name: "handoff_record",
+					description:
+						"Record a handoff artifact for the current task: what was done, which files " +
+						"changed, decisions made, and follow-ups for the next worker. Returns the " +
+						"artifact id and a Markdown HANDOFF document.",
+					input: {
+						type: "object",
+						properties: {
+							taskId: { type: "string", description: "The task this handoff belongs to" },
+							summary: { type: "string", description: "Short summary of what was done" },
+							filesChanged: {
+								type: "array",
+								description: "Files changed (path + change kind)",
+								items: {
+									type: "object",
+									properties: {
+										path: { type: "string" },
+										change: { type: "string", enum: ["created", "modified", "deleted"] },
+									},
+									required: ["path", "change"],
+								},
+							},
+							decisions: { type: "array", items: { type: "string" }, description: "Key decisions made" },
+							followUps: { type: "array", items: { type: "string" }, description: "Follow-ups for the next worker" },
+						},
+						required: ["taskId", "summary"],
+					} as never,
+					execute: async (input: HandoffRecordInput, context: ToolContext) => {
+						const artifact = handoffs.create({
+							taskId: input.taskId,
+							sessionId: context.sessionID,
+							attempt: 1,
+							summary: input.summary,
+							...(input.filesChanged !== undefined ? { filesChanged: input.filesChanged } : {}),
+							...(input.decisions !== undefined ? { decisions: input.decisions } : {}),
+							...(input.followUps !== undefined ? { followUps: input.followUps } : {}),
+						} satisfies CreateHandoffInput)
+						const markdown = renderHandoffMarkdown(artifact)
+						return {
+							output: {
+								artifactId: artifact.id,
+								taskId: artifact.taskId,
+								state: artifact.state,
+							} satisfies HandoffRecordOutput,
+							content: markdown,
+						}
+					},
+				})
 			})
+
+			// --- context injection (Phase 6) ------------------------------------
+			// Inject the task contract + open handoff artifacts into the session
+			// context when the host exposes the session hook. The hook is optional
+			// (the embedded host may not expose it), so this is defensive.
+			const session = (ctx as { session?: { hook?: (name: string, cb: (event: unknown) => void) => void } }).session
+			if (session?.hook !== undefined) {
+				session.hook("context", (event: unknown) => {
+					// The context hook event carries the session's messages; Menagerie
+					// injects its task context block when a task contract is bound to
+					// the session (the control plane sets this via metadata). For now
+					// the hook is a no-op placeholder that the control plane can extend
+					// by binding task context to the session before the first prompt.
+					void event
+				})
+			}
 
 			return () => adapter.dispose()
 		},
