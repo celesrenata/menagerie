@@ -1,12 +1,24 @@
 import { describe, expect, it } from "vitest"
 import { ExecutionController } from "../execution-controller.js"
-import type { AgentExecutionBackend, CreateExecutionInput, ExecutionHandle, ExecutionStatus, CancelResult } from "@menagerie/opencode-events"
+import type {
+	AgentExecutionBackend,
+	CreateExecutionInput,
+	ExecutionHandle,
+	ExecutionStatus,
+	CancelResult,
+	PermissionRequestInfo,
+	PermissionDecision,
+} from "@menagerie/opencode-events"
 import type { NormalizedAgentEvent } from "@menagerie/opencode-events"
 
 /** A fake backend that records calls and returns canned results. */
 class FakeBackend implements AgentExecutionBackend {
 	readonly created: CreateExecutionInput[] = []
 	readonly cancelled: Array<{ taskId: string; sessionId: string; reason: string }> = []
+	readonly replies: Array<{ taskId: string; sessionId: string; requestId: string; decision: PermissionDecision }> = []
+	readonly permissionRequests: PermissionRequestInfo[] = [
+		{ id: "per_1", sessionId: "ses_1", action: "edit", resources: ["/work/a.ts"] },
+	]
 	#sessions = new Map<string, string>()
 	#counter = 0
 
@@ -30,6 +42,14 @@ class FakeBackend implements AgentExecutionBackend {
 	}
 
 	async *events(): AsyncGenerator<NormalizedAgentEvent> {}
+
+	async permissions(): Promise<ReadonlyArray<PermissionRequestInfo>> {
+		return this.permissionRequests
+	}
+
+	async reply(input: { taskId: string; sessionId: string; requestId: string; decision: PermissionDecision }): Promise<void> {
+		this.replies.push(input)
+	}
 
 	async dispose(): Promise<void> {}
 }
@@ -142,5 +162,28 @@ describe("ExecutionController", () => {
 		const status = await controller.status("task-1")
 		expect(status?.sessionId).toBe(attempt.sessionId)
 		expect(status?.phase).toBe("executing")
+	})
+
+	it("lists pending permission requests via the backend", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		await controller.start({ taskId: "task-1", prompt: "a" })
+		const requests = await controller.permissions("task-1")
+		expect(requests).toHaveLength(1)
+		expect(requests[0]).toMatchObject({ id: "per_1", action: "edit" })
+	})
+
+	it("forwards an approval decision via the backend", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		const attempt = await controller.start({ taskId: "task-1", prompt: "a" })
+		await controller.reply("task-1", "per_1", "once")
+		expect(backend.replies).toEqual([{ taskId: "task-1", sessionId: attempt.sessionId, requestId: "per_1", decision: "once" }])
+	})
+
+	it("reply throws for an unknown task", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		await expect(controller.reply("nope", "per_1", "once")).rejects.toThrow(/no attempt/)
 	})
 })

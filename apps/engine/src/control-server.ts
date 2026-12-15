@@ -96,6 +96,50 @@ export function createControlServer(options: ControlServerOptions): http.Server 
 			return
 		}
 
+		// Phase 3 approval relay: list pending permission requests for an attempt.
+		const permissionsMatch = url?.match(/^\/executions\/([^/]+)\/permissions$/)
+		if (req.method === "GET" && permissionsMatch?.[1] !== undefined) {
+			const taskId = decodeURIComponent(permissionsMatch[1])
+			const attemptParam = query.get("attempt")
+			const attempt = attemptParam !== null && /^\d+$/.test(attemptParam) ? Number(attemptParam) : undefined
+			void controller
+				.permissions(taskId, attempt)
+				.then((requests) => {
+					res.writeHead(200, { "content-type": "application/json" })
+					res.end(JSON.stringify({ requests }))
+				})
+				.catch((error: unknown) => {
+					res.writeHead(500, { "content-type": "application/json" })
+					res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+				})
+			return
+		}
+
+		// Phase 3 approval relay: forward an approval decision.
+		const replyMatch = url?.match(/^\/executions\/([^/]+)\/permissions\/([^/]+)\/reply$/)
+		if (req.method === "POST" && replyMatch?.[1] !== undefined && replyMatch?.[2] !== undefined) {
+			const taskId = decodeURIComponent(replyMatch[1])
+			const requestId = decodeURIComponent(replyMatch[2])
+			void readJson(req)
+				.then(async (body) => {
+					const decision = body["decision"]
+					if (decision !== "once" && decision !== "always" && decision !== "reject") {
+						res.writeHead(400, { "content-type": "application/json" })
+						res.end(JSON.stringify({ error: "decision must be one of: once, always, reject" }))
+						return
+					}
+					await controller.reply(taskId, requestId, decision)
+					res.writeHead(200, { "content-type": "application/json" })
+					res.end(JSON.stringify({ ok: true, taskId, requestId, decision }))
+				})
+				.catch((error: unknown) => {
+					const status = error instanceof Error && /no attempt/.test(error.message) ? 404 : 500
+					res.writeHead(status, { "content-type": "application/json" })
+					res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+				})
+			return
+		}
+
 		res.writeHead(404)
 		res.end()
 	})

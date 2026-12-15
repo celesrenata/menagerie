@@ -17,6 +17,7 @@
 
 import {
 	OpenCodeEventNormalizer,
+	compileCapabilityPolicy,
 	type AgentExecutionBackend,
 	type CancelResult,
 	type CreateExecutionInput,
@@ -24,6 +25,9 @@ import {
 	type ExecutionHandle,
 	type ExecutionStatus,
 	type NormalizedAgentEvent,
+	type PermissionDecision,
+	type PermissionRequestInfo,
+	type PermissionRule,
 	type RawEvent,
 } from "./index.js"
 import { parseEventStream } from "./events.js"
@@ -49,7 +53,24 @@ interface ServerSession {
 	readonly parentID?: string
 	readonly title?: string
 	readonly directory?: string
-	readonly time?: { readonly created?: number; readonly completed?: number }
+	/** Outcome of the last completed execution (v2: recorded at time.idle). */
+	readonly outcome?: "succeeded" | "failed" | "interrupted"
+	readonly time?: {
+		readonly created?: number
+		readonly updated?: number
+		/** Start of the most recent execution; present while it runs. */
+		readonly busy?: number
+		/** End of the most recent completed execution. */
+		readonly idle?: number
+	}
+}
+
+interface ServerPermissionRequest {
+	readonly id: string
+	readonly sessionID?: string
+	readonly action?: string
+	readonly resources?: readonly string[]
+	readonly message?: string
 }
 
 const DEFAULT_TASK_KEY = "menagerieTaskId"
@@ -124,13 +145,40 @@ export class OpenCodeExecutionBackend implements AgentExecutionBackend {
 		if (session === undefined) {
 			return { taskId: input.taskId, sessionId: input.sessionId, phase: "unknown", running: false }
 		}
-		const completed = session.time?.completed !== undefined
-		const running = !completed
+		// v2 session lifecycle (verified against upstream projector + live
+		// server): the server's own "running" predicate is
+		// `time_busy > coalesce(time_idle, -1)` — a busy timestamp alone does
+		// NOT mean running, because it persists after a completed run.
+		const busy = session.time?.busy
+		const idle = session.time?.idle
+		const running = busy !== undefined && busy > (idle ?? -1)
+		let phase: ExecutionStatus["phase"]
+		let error: string | undefined
+		if (running) {
+			phase = "executing"
+		} else {
+			switch (session.outcome) {
+				case "succeeded":
+					phase = "completed"
+					break
+				case "failed":
+					phase = "failed"
+					error = "session execution failed"
+					break
+				case "interrupted":
+					phase = "cancelled"
+					break
+				default:
+					phase = "idle"
+					break
+			}
+		}
 		return {
 			taskId: input.taskId,
 			sessionId: input.sessionId,
-			phase: completed ? "completed" : "executing",
+			phase,
 			running,
+			...(error !== undefined ? { error } : {}),
 		}
 	}
 
@@ -160,6 +208,36 @@ export class OpenCodeExecutionBackend implements AgentExecutionBackend {
 		void input
 	}
 
+	/**
+	 * Lists pending permission requests on the session (Phase 3 approval
+	 * relay). The server owns the pending-request state; Menagerie only reads
+	 * it and forwards decisions.
+	 */
+	async permissions(input: { taskId: string; sessionId: string }): Promise<ReadonlyArray<PermissionRequestInfo>> {
+		const requests = await this.#request<readonly ServerPermissionRequest[]>(
+			"GET",
+			`/api/session/${input.sessionId}/permission`,
+		).catch(() => [] as readonly ServerPermissionRequest[])
+		return requests.map((request) => ({
+			id: request.id,
+			sessionId: input.sessionId,
+			action: request.action ?? "*",
+			resources: request.resources ?? [],
+			...(request.message !== undefined ? { message: request.message } : {}),
+		}))
+	}
+
+	/**
+	 * Forwards an approval decision to the server (Phase 3 approval relay).
+	 * `once`/`always` approve; `reject` denies. The server settles the
+	 * pending request and resumes or fails the session accordingly.
+	 */
+	async reply(input: { taskId: string; sessionId: string; requestId: string; decision: PermissionDecision }): Promise<void> {
+		await this.#request("POST", `/api/session/${input.sessionId}/permission/${input.requestId}/reply`, {
+			decision: input.decision,
+		})
+	}
+
 	#eventUrl(input: EventsInput): string {
 		const params = new URLSearchParams()
 		if (input.after !== undefined) params.set("after", String(input.after))
@@ -185,6 +263,9 @@ export class OpenCodeExecutionBackend implements AgentExecutionBackend {
 		if (!res.ok) {
 			throw new Error(`OpenCodeExecutionBackend: ${method} ${path} -> ${res.status}: ${text.slice(0, 200)}`)
 		}
+		// 204 No Content and empty bodies carry no payload (e.g. the
+		// permission reply endpoint).
+		if (text.trim().length === 0) return undefined as T
 		let parsed: unknown
 		try {
 			parsed = JSON.parse(text)
@@ -195,13 +276,14 @@ export class OpenCodeExecutionBackend implements AgentExecutionBackend {
 	}
 
 	/** Translates Menagerie permission policy into OpenCode permission rules. */
-	#translatePermissions(permissions: CreateExecutionInput["permissions"]): Record<string, unknown> | undefined {
+	#translatePermissions(permissions: CreateExecutionInput["permissions"]): readonly PermissionRule[] | undefined {
 		if (permissions === undefined) return undefined
-		const rules: Record<string, unknown> = {}
-		for (const action of permissions.deny ?? []) rules[action] = { effect: "deny" }
-		for (const action of permissions.ask ?? []) rules[action] = { effect: "ask" }
-		for (const action of permissions.allow ?? []) rules[action] = { effect: "allow" }
-		return Object.keys(rules).length > 0 ? rules : undefined
+		return compileCapabilityPolicy({
+			allow: permissions.allow,
+			ask: permissions.ask,
+			deny: permissions.deny,
+			allowPaths: permissions.allowPaths,
+		})
 	}
 }
 

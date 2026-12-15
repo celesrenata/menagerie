@@ -3,11 +3,20 @@ import http from "node:http"
 import type { AddressInfo } from "node:net"
 import { createControlServer } from "../control-server.js"
 import { ExecutionController } from "../execution-controller.js"
-import type { AgentExecutionBackend, CreateExecutionInput, ExecutionHandle, ExecutionStatus, CancelResult } from "@menagerie/opencode-events"
+import type {
+	AgentExecutionBackend,
+	CreateExecutionInput,
+	ExecutionHandle,
+	ExecutionStatus,
+	CancelResult,
+	PermissionRequestInfo,
+	PermissionDecision,
+} from "@menagerie/opencode-events"
 import type { NormalizedAgentEvent } from "@menagerie/opencode-events"
 
 class FakeBackend implements AgentExecutionBackend {
 	readonly created: CreateExecutionInput[] = []
+	readonly replies: Array<{ taskId: string; sessionId: string; requestId: string; decision: PermissionDecision }> = []
 	#counter = 0
 	async createExecution(input: CreateExecutionInput): Promise<ExecutionHandle> {
 		this.created.push(input)
@@ -23,6 +32,12 @@ class FakeBackend implements AgentExecutionBackend {
 		return { taskId: input.taskId, sessionId: input.sessionId, phase: "executing", running: true }
 	}
 	async *events(): AsyncGenerator<NormalizedAgentEvent> {}
+	async permissions(): Promise<ReadonlyArray<PermissionRequestInfo>> {
+		return [{ id: "per_1", sessionId: "ses_1", action: "edit", resources: ["/work/a.ts"] }]
+	}
+	async reply(input: { taskId: string; sessionId: string; requestId: string; decision: PermissionDecision }): Promise<void> {
+		this.replies.push(input)
+	}
 	async dispose(): Promise<void> {}
 }
 
@@ -109,6 +124,75 @@ describe("control server", () => {
 		try {
 			expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200)
 			expect((await fetch(`http://127.0.0.1:${port}/nope`)).status).toBe(404)
+		} finally {
+			server.close()
+		}
+	})
+
+	it("lists pending permission requests (approval relay)", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		await controller.start({ taskId: "task-1", prompt: "a" })
+		const server = createControlServer({ controller })
+		const port = await listen(server)
+		try {
+			const res = await fetch(`http://127.0.0.1:${port}/executions/task-1/permissions`)
+			expect(res.status).toBe(200)
+			const body = (await res.json()) as { requests: Array<{ id: string; action: string }> }
+			expect(body.requests).toHaveLength(1)
+			expect(body.requests[0]).toMatchObject({ id: "per_1", action: "edit" })
+		} finally {
+			server.close()
+		}
+	})
+
+	it("forwards an approval decision (approval relay)", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		await controller.start({ taskId: "task-1", prompt: "a" })
+		const server = createControlServer({ controller })
+		const port = await listen(server)
+		try {
+			const res = await fetch(`http://127.0.0.1:${port}/executions/task-1/permissions/per_1/reply`, {
+				method: "POST",
+				body: JSON.stringify({ decision: "once" }),
+			})
+			expect(res.status).toBe(200)
+			expect(backend.replies).toHaveLength(1)
+			expect(backend.replies[0]).toMatchObject({ taskId: "task-1", requestId: "per_1", decision: "once" })
+		} finally {
+			server.close()
+		}
+	})
+
+	it("rejects an invalid decision", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		await controller.start({ taskId: "task-1", prompt: "a" })
+		const server = createControlServer({ controller })
+		const port = await listen(server)
+		try {
+			const res = await fetch(`http://127.0.0.1:${port}/executions/task-1/permissions/per_1/reply`, {
+				method: "POST",
+				body: JSON.stringify({ decision: "maybe" }),
+			})
+			expect(res.status).toBe(400)
+		} finally {
+			server.close()
+		}
+	})
+
+	it("404s a reply for an unknown task", async () => {
+		const backend = new FakeBackend()
+		const controller = new ExecutionController({ serverUrl: "http://test", backend })
+		const server = createControlServer({ controller })
+		const port = await listen(server)
+		try {
+			const res = await fetch(`http://127.0.0.1:${port}/executions/nope/permissions/per_1/reply`, {
+				method: "POST",
+				body: JSON.stringify({ decision: "once" }),
+			})
+			expect(res.status).toBe(404)
 		} finally {
 			server.close()
 		}

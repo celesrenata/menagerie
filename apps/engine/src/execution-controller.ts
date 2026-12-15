@@ -25,7 +25,9 @@ import {
 	type ExecutionHandle,
 	type ExecutionStatus,
 	type NormalizedAgentEvent,
+	type PermissionDecision,
 	type PermissionPolicy,
+	type PermissionRequestInfo,
 } from "@menagerie/opencode-events"
 
 /** One task attempt as tracked by the controller. */
@@ -176,6 +178,29 @@ export class ExecutionController {
 		const record = attempt !== undefined ? this.#attempts.get(this.#key(taskId, attempt)) : this.#latest(taskId)
 		if (record === undefined) return undefined
 		return this.#backend.status({ taskId, sessionId: record.sessionId })
+	}
+
+	/**
+	 * Lists pending permission requests for an attempt (Phase 3 approval
+	 * relay). The server owns pending-request state; the controller only
+	 * reads it and forwards decisions.
+	 */
+	async permissions(taskId: string, attempt?: number): Promise<ReadonlyArray<PermissionRequestInfo>> {
+		const record = attempt !== undefined ? this.#attempts.get(this.#key(taskId, attempt)) : this.#latest(taskId)
+		if (record === undefined || this.#backend.permissions === undefined) return []
+		return this.#backend.permissions({ taskId, sessionId: record.sessionId })
+	}
+
+	/**
+	 * Forwards an approval decision for a pending permission request (Phase 3
+	 * approval relay). The server settles the request and resumes the session.
+	 */
+	async reply(taskId: string, requestId: string, decision: PermissionDecision): Promise<void> {
+		const record = this.#latest(taskId)
+		if (record === undefined || this.#backend.reply === undefined) {
+			throw new Error(`ExecutionController: no attempt for task ${taskId}`)
+		}
+		await this.#backend.reply({ taskId, sessionId: record.sessionId, requestId, decision })
 	}
 
 	/** All attempts, optionally filtered to one task. */

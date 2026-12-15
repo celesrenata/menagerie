@@ -20,6 +20,11 @@ export interface PermissionPolicy {
 	readonly ask?: readonly string[]
 	/** Tool actions allowed without prompting. */
 	readonly allow?: readonly string[]
+	/**
+	 * Path prefixes the role may edit/read. When set, path actions outside
+	 * these prefixes are denied (translated to path-scoped rules).
+	 */
+	readonly allowPaths?: readonly string[]
 }
 
 /** Worktree policy as Menagerie expresses it (translated per-backend). */
@@ -78,6 +83,18 @@ export interface CancelResult {
 	readonly alreadySettled: boolean
 }
 
+/** A pending permission request on an execution's session. */
+export interface PermissionRequestInfo {
+	readonly id: string
+	readonly sessionId: string
+	readonly action: string
+	readonly resources: readonly string[]
+	readonly message?: string
+}
+
+/** An approval decision for a pending permission request. */
+export type PermissionDecision = "once" | "always" | "reject"
+
 /** The backend-neutral execution contract (ADR §4). */
 export interface AgentExecutionBackend {
 	/** Create one execution for a task attempt. */
@@ -90,6 +107,10 @@ export interface AgentExecutionBackend {
 	status(input: { taskId: string; sessionId: string }): Promise<ExecutionStatus>
 	/** Stream normalized events for an execution. */
 	events(input: EventsInput): AsyncIterable<NormalizedAgentEvent>
+	/** List pending permission requests on an execution's session (Phase 3). */
+	permissions?(input: { taskId: string; sessionId: string }): Promise<ReadonlyArray<PermissionRequestInfo>>
+	/** Approve or reject a pending permission request (Phase 3 approval relay). */
+	reply?(input: { taskId: string; sessionId: string; requestId: string; decision: PermissionDecision }): Promise<void>
 	/** Dispose resources associated with an execution. */
 	dispose(input: { taskId: string; sessionId: string }): Promise<void>
 }
