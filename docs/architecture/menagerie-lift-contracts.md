@@ -49,6 +49,12 @@ export type TaskCommand =
 	| { kind: "cancel"; ref: TaskRef; confirmed: true }
 ```
 
+> *Dated note (audit 2026-12-14):* the landed `TaskCommand` union in
+> `src/core/task/session/types.ts` matches this exactly plus two kinds added
+> during implementation: `| { kind: "pause"; ref: TaskRef }` and
+> `| { kind: "restart"; ref: TaskRef; confirmed: true }`. The existing
+> `TaskRef`/`TaskSummary` shapes landed verbatim.
+
 Commands must validate host ownership, task state, parent relationships, and permissions. All
 messages carry a versioned schema, a correlation id, and an explicit success/error response.
 Event streams use monotonic `(taskId, sequence)`; a dropped sequence triggers snapshot
@@ -73,6 +79,13 @@ export interface TaskSessionRegistryApi {
 
 `TaskRuntimeHandle` wraps the existing task/provider/runtime without transplanting provider
 state into every worker. ClineProvider stays a compatibility adapter until tests pass.
+
+> *Dated note (audit 2026-12-14):* landed as `src/core/task/session/TaskSessionRegistry.ts`
+> (class `TaskSessionRegistry`, not an `…Api` interface). The method surface matches the
+> contract above (`register`/`unregister`/`summaries`/`get`/`attachView`/`detachView`/`onEvent`)
+> plus `viewCount`, `updateSummary` (bumps `revision` and emits), and persisted-summary
+> restore under storage key `menagerie.taskSessionIndex.v1`. `TaskRuntimeHandle`/
+> `TaskViewClient` live beside it in the same file.
 
 **Invariants (spec §2, non-negotiable):**
 1. Task lifetime never depends on webview visibility, tab focus, or component mounting.
@@ -105,6 +118,19 @@ Per the persisted-setting checklist (AGENTS.md): schema + default constant in `g
 `ExtensionState` inclusion if the webview uses it; `SettingsView` binds to `cachedState`;
 `webviewMessageHandler` persists via `ContextProxy`; `ClineProvider.getState()` +
 `getStateToPostToWebview()` round-trip; tests for both set and unset.
+
+> *Dated note (audit 2026-12-14):* all five settings landed in
+> `packages/types/src/global-settings.ts` with the stated defaults
+> (`workerPresentation` default `"headless"` via `DEFAULT_WORKER_PRESENTATION`;
+> `taskHome` default `"sidebar"` via `DEFAULT_TASK_HOME`; the three booleans
+> default false/false/true). Two naming deltas from the snippet above: the
+> `MenagerieSettings` interface does not exist — the fields are inline on the
+> settings schema, and `workerPresentation` is a zod enum
+> (`workerPresentationSchema`) rather than an inline union. The round-trip
+> checklist was followed: defaults applied in `ClineProvider.getStateToPostToWebview()`
+> and `SettingsView`, controls in `webview-ui` (`UISettings.tsx`). Note the
+> repo's published extension id is `menagerie` (publisher `celesrenata`), not
+> `zoo-code.*` — see §8's non-goal re-read in context.
 
 ## 4. Effective parallelism policy mapping (P4)
 
@@ -153,6 +179,15 @@ Deterministic test (capacity 1): worker A generates, then waits on a 5s tool; wo
 able to generate while A waits; never >1 concurrent generation in a lane. Simulate
 abort/error while holding → full release, no queued-task starvation.
 
+> *Dated note (audit 2026-12-14):* landed. `BoundedElasticScheduler`
+> (`src/core/task/BoundedElasticScheduler.ts`) owns per-capability
+> `InferenceLeasePool`s; `DispatchHandle.acquireLease(capability, signal)` is
+> the generation boundary; `Task.ts` calls `acquireGenerationLease` (from
+> `src/core/task/generationLease.ts`, idempotent release) after prompt/tool
+> construction and immediately before `api.createMessage`, releasing in
+> `finally`. `runParallelTasks` wires `child.inferenceLeaseProvider` per worker
+> instead of holding a lifetime lease.
+
 ## 6. Edit transaction contract (P3)
 
 `EditTransactionService` (new) used by `WriteToFileTool`, `EditTool`, `ApplyDiffTool`,
@@ -167,6 +202,21 @@ Presentation policy (promotes `PREVENT_FOCUS_DISRUPTION` experiment): `silent` (
 approved agent writes; gated by `openFilesOnAgentEdit=false`), `review` (preparation in Task
 Hub; approval request must not steal focus), `interactive` (legacy live diff editor, opt-in).
 
+> *Dated note (audit 2026-12-14):* landed as
+> `src/integrations/editor/EditTransactionService.ts` exposing `applyFileWrite`
+> and `EditConflictError` (codes `dirty-buffer`, `path-escape`, `unsafe-revert`),
+> with a per-path lock, sha256 content fingerprints (not mtime), and change
+> records in `src/integrations/editor/ChangeIndex.ts` with the contracted
+> `(taskId, path, beforeHash, afterHash, patch, timestamp, status)` shape.
+> Divergence from the contract's wiring: the transaction is consumed by
+> `DiffViewProvider.saveChanges` (the write funnel the edit tools already use),
+> **not** by `WriteToFileTool`/`EditTool`/`ApplyDiffTool`/`ApplyPatchTool`
+> calling it directly; the "presentation policy" trio (`silent`/`review`/
+> `interactive`) exists as the `EditPresentation` type but the settings-driven
+> gating (`openFilesOnAgentEdit`) is applied at the `ClineProvider` state layer
+> rather than inside the transaction. The dirty-buffer guarantee is preserved:
+> `findDirtyDocument` surfaces a `dirty-buffer` conflict instead of overwriting.
+
 ## 7. Navigation contract (P2)
 
 Board click → `menagerie.openTask(taskRef)` → `TaskCommandRouter` → resolve the *actual owning*
@@ -179,6 +229,20 @@ another window. Persist `lastSelectedTaskId` when `rememberTaskNavigation` is tr
 Board columns: `Running`, `Needs input`, `Queued`, `Review`, `Completed`, `Failed`; filters:
 workspace, parent, role, route, status. No five-second polling as the primary mechanism —
 consume normalized event batches + periodic snapshot reconciliation.
+
+> *Dated note (audit 2026-12-14):* the command path landed as contracted —
+> `menagerie.openTask` (registered in `src/activate/taskBoard.ts`) delegates to
+> `TaskCommandRouter` (`src/activate/taskCommandRouter.ts`), which resolves
+> owners by `TaskRef` and reports `foreignHost` results ("running in another
+> window") instead of mis-selecting; `restoreLastSelection()` honours
+> `rememberTaskNavigation` via the `menagerie.lastSelectedTaskId` key.
+> **Divergence:** the *primary* board is now the Task Observatory webview
+> (`src/activate/observatory.ts`), and the tree board in `taskBoard.ts` is an
+> explicitly legacy compat surface that "still refreshes on a 5-second polling
+> loop while it is visible" (its own doc comment) — the no-polling rule was
+> not met for that legacy tree, and its columns are running/paused/stopped/
+> completed/recovered rows, not the six contracted columns. Treat the column
+> list as a Task Observatory concern, not the legacy tree's.
 
 ## 8. Non-goals (binding for all workstreams)
 

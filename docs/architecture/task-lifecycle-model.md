@@ -6,16 +6,16 @@ Menagerie checks task lifecycle protocols through one umbrella command for indep
 pnpm lifecycle:model-check
 ```
 
-The baseline command runs eight independent bounded checks in sequence:
+The baseline command runs eight independent bounded checks in sequence (the order below matches `lifecycle:model-check` in `package.json`):
 
 1. the persisted task delegation lifecycle;
 2. shared-store concurrency across task-history hosts;
 3. production-backed handoff reducers with an abstract provider/scheduler protocol;
-4. the task cleanup protocol;
-5. request-stream parser scoping;
-6. completion persistence;
-7. delegated-mode reader refinement; and
-8. detached background batches (`scripts/check-background-subtasks.ts`).
+4. detached background batches (`scripts/check-background-subtasks.ts`);
+5. the task cleanup protocol;
+6. request-stream parser scoping;
+7. completion persistence; and
+8. delegated-mode reader refinement.
 
 Detached (fire-and-forget) `parallel_tasks` batches are now production-backed: `scripts/check-background-subtasks.ts` drives the reducers in `src/core/task-persistence/backgroundBatchLifecycle.ts` (`detachBatch`, `settleBackgroundWorker`, `deliverSettledResults`, `steerBackgroundWorker`, `drainWorkerSteering`, `cancelBackgroundWorker`, `loseBackgroundParent`), the same functions `BackgroundBatchService` calls at runtime. It explores a two-worker batch and checks that a result reaches the parent at most once and never before the worker settles, that nothing is delivered or steered after parent loss, that steering never reaches a settled worker, that every steering item is delivered, still pending, or dropped with a reason, and that running workers end `cancelled` on parent loss. It also requires all eight named landmarks to stay reachable and catches a mutant `deliver` that forgets to mark results delivered.
 The planned two-sibling fan-out protocol is intentionally outside the baseline and CI umbrella. Run it explicitly with `pnpm fanout-protocol:model-check`; it describes optional future functionality, not current production coverage.
@@ -53,7 +53,7 @@ TLA+/PlusCal or Quint with TLC becomes a better fit when the lifecycle needs tem
 | Atomic event step         | `atomicReadAndUpdate`, `atomicUpdatePair`, and per-parent delegation transition lock |
 | Event interleaving        | Competing completion, cancellation, abandonment, and new delegation calls            |
 
-The model has three fixed task slots, enough to cover competing siblings and a nested parent-child-grandchild chain. It explores every reachable interleaving through depth 12, deduplicating canonical states. Representative checks also exercise rejected operations that do not create a new state: a second concurrent delegation while the first child is active, stale completion after re-delegation, late completion after abandonment, completion after interruption, and nested completion. Named semantic landmarks require the graph to retain interrupted-child re-delegation and nested delegation even when the raw state total changes.
+The model has three fixed task slots (`parent`, `child-a`, `child-b`), enough to cover competing siblings and a nested parent-child-grandchild chain. It explores every reachable interleaving through depth 12, deduplicating canonical states. Representative checks also exercise rejected operations that do not create a new state: a second concurrent delegation while the first child is active, stale completion after re-delegation, late completion after abandonment, completion after interruption, and nested completion. Two named semantic landmarks require the graph to retain interrupted-child re-delegation (`interrupted-child-redelegation`: parent re-delegates to `child-b` while `child-a` is interrupted) and nested delegation (`nested-delegation`: `child-a` delegates to `child-b`) even when the raw state total changes.
 
 Production completion also accepts a recovery-compatible `active` parent that still awaits the returning child, then clears the stale pointers. Normal model transitions never create that intermediate state, so it is covered by a focused reducer test rather than admitted as a generally valid reachable state.
 
@@ -81,7 +81,7 @@ CI fails if either exact causal witness or violation class changes, a witness di
 
 The known-unsafe witnesses currently compare exact shortest action sequences. This is intentionally simple and reviewable, but brittle to harmless action renames or serialization refactors. A causal partial-order comparator would reduce that brittleness but would add a second trace-equivalence protocol to maintain. Until that complexity is justified, update an exact witness only after confirming the terminal violation class and required causal ordering are unchanged.
 
-`TaskHistoryStore.realConcurrency.spec.ts` complements the abstract interleavings with one synchronized integration smoke check through the real `proper-lockfile` and filesystem rename path; broader VS Code E2E remains reserved for restart and extension-host behavior.
+`TaskHistoryStore.realConcurrency.spec.ts` (in `src/core/task-persistence/__tests__/`) complements the abstract interleavings with one synchronized integration smoke check through the real `proper-lockfile` and filesystem rename path; broader VS Code E2E remains reserved for restart and extension-host behavior.
 
 ## Task cleanup protocol model
 
@@ -123,7 +123,7 @@ The production-backed lifecycle checker already models the current serial owners
 
 The model abstracts restart visibility as the `durable` history phase. It allows an already-started write to finish after cancellation because the filesystem operation itself is not cancellable, but it forbids starting a retry write or emitting completion after cancellation. The retry bound is two write starts (the initial attempt plus one retry), which is sufficient to cover the ordering and cancellation state classes without mirroring the production retry count.
 
-Seven semantic landmarks keep the intended positive and negative paths reachable: delayed completion remains pending, failed completion remains pending, exhausted retries settle without completion, cancellation can win after retry delay but before persistence, delegated reopen failure emits no delegated completion, and both standalone and delegated tasks can complete after durable history. The checker explores all reachable states through depth 10 and fails rather than reporting a truncated pass if an unseen successor remains.
+Seven semantic landmarks keep the intended positive and negative paths reachable: `delayed-completion-pending` (delayed completion remains pending), `failed-completion-pending` (failed completion remains pending), `exhausted-completion-pending` (exhausted retries settle without completion), `cancelled-retry-boundary` (cancellation can win after retry delay but before persistence), `delegated-reopen-failure-pending` (delegated reopen failure emits no delegated completion), `standalone-durable-completion`, and `delegated-durable-completion` (both standalone and delegated tasks can complete after durable history). The checker explores all reachable states through depth 10 and fails rather than reporting a truncated pass if an unseen successor remains.
 
 ## Invariants
 

@@ -1,5 +1,7 @@
 # Task lifecycle remediation blocks
 
+> **Update (2026-12-14):** Block definitions are unchanged, but one production symbol has drifted. In `LIFE-BLK-P4-025`, `nextChunkWithAbort` has been removed from `Task`; the per-chunk race now uses the local `nextChunk` helper around `awaitWithStreamTimeout`/`StreamIdleTimeoutError` in `src/core/task/streamIdleTimeout.ts`, which cleans up the abort listener and timer on settle. Block acceptance criteria should target that helper (and its listener-count behavior) instead of `nextChunkWithAbort`.
+
 ## One story point in this report
 
 One story point (1 SP) is a small, independently reviewable **modeling or documentation increment**, not a time estimate. A 1-SP block owns one bounded behavior or property and must include:

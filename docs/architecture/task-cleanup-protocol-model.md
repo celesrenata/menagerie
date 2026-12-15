@@ -18,7 +18,7 @@ The authoritative [lifecycle coverage audit and issue tracker](./task-lifecycle-
 
 ## Bounds and environment actions
 
-The model uses two tasks and explores every reachable interleaving through depth 20, with an explicit 100,000-state budget. Abort, disposal, final-save, provider abort/drain phases, and shutdown-cursor state are modeled directly. Independent abort and disposal calls may interleave freely, while provider-initiated calls are gated to the current shutdown task. Cleanup and editor-reversion settlement or rejection are environment actions, so the explorer does not assume they eventually occur.
+The model uses two tasks and explores every reachable interleaving through depth 20, with an explicit 300,000-state budget (raised from 100,000 when the orthogonal `view` field was added; the exhaustive run visits roughly 229k states). Abort, disposal, final-save, provider abort/drain phases, and shutdown-cursor state are modeled directly. Each task also carries a `view` field — `owning-visible`, `owning-detached` (the popout tab closed, detaching the editor view without touching abort/disposal/finalization), or `none` for an unbound task — and the `view-detach` action is enabled only while the view is visible and disposal has not started; the model asserts at construction of the transition that `view-detach` writes only `view` and never changes abort, disposal, reversion, cleanup, or finalization state, and the invariant check requires `view` to remain `owning-visible`/`owning-detached` throughout. Independent abort and disposal calls may interleave freely, while provider-initiated calls are gated to the current shutdown task. Cleanup and editor-reversion settlement or rejection are environment actions, so the explorer does not assume they eventually occur.
 
 The model checks these finite safety properties:
 
@@ -27,9 +27,10 @@ The model checks these finite safety properties:
 3. abort may complete while ancillary output cleanup remains pending;
 4. disposal completes only after cleanup and reversion both settle or reject;
 5. provider shutdown advances through tasks only after each task's abort and disposal reach terminal states;
-6. shutdown advances through tasks in registry order and is complete exactly when every modeled task is drained; and
-7. abort, ancillary cleanup, or disposal-start rejection is isolated so shutdown can continue to later tasks.
+6. shutdown advances through tasks in registry order and is complete exactly when every modeled task is drained;
+7. abort, ancillary cleanup, or disposal-start rejection is isolated so shutdown can continue to later tasks; and
+8. closing a popout tab changes only the task's view ownership and never mutates abort, disposal, reversion, cleanup, or finalization state.
 
-Named landmarks require abort completion during pending ancillary cleanup, contained cleanup rejection, final-save attempt after rejected reversion, a history-task final-save skip, two-task shutdown completion, and shutdown continuation after rejected abort, ancillary cleanup, or disposal start.
+Named landmarks require abort completion during pending ancillary cleanup, contained cleanup rejection, a final-save attempt after rejected reversion, shutdown continuation after rejected cleanup, rejected disposal start, or rejected abort, a history-task final-save skip, two-task shutdown completion, and view detachment preserving the task it belongs to (the detach writes no abort/disposal/finalization state).
 
 These are bounded safety and reachability claims only. The model does not claim filesystem or editor Promise liveness, fairness, timing bounds, arbitrary task counts, or that cleanup can never remain pending. Deterministic Vitest coverage in `Task.dispose.test.ts`, `Task.spec.ts`, and `ClineProvider.spec.ts` exercises the corresponding production Promise identities, ordering, rejection handling, and multi-task shutdown behavior.

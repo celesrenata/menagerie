@@ -1,5 +1,7 @@
 # Task lifecycle verification GAP report
 
+> **Update (2026-12-14):** Point-in-time analyses below are unchanged, with one drifted symbol: `nextChunkWithAbort` no longer exists in `Task`; the per-chunk race now uses the local `nextChunk` helper wrapping `awaitWithStreamTimeout`/`StreamIdleTimeoutError` from `src/core/task/streamIdleTimeout.ts`, which always removes the abort listener on settle (relevant to `LIFE-GAP-025` and `LIFE-BLK-P4-025`). All other referenced files and symbols still exist. Request-lifecycle behavior also gained three commits not reflected in the original inventory: a context-recovery failsafe ladder with a no-progress breaker and `CONTEXT_RECOVERY_TENACITY_CAP` retry cap (`src/core/task/contextRescue.ts`), model-switch restart of stalled first-chunk requests plus OmniRoute input-limit escalation (`Task.restartRequestForModelSwitch`, `src/core/context/context-management/context-error-handling.ts`), and model-info re-derivation on retry after a model switch or escalation. None of these change the GAP register conclusions.
+
 ## Purpose and scope
 
 This report inventories Menagerie task lifecycle state, mutation, persistence, scheduling, streaming, event, and verification boundaries. It is a documentation and formal-model audit, not a claim that the listed production gaps are fixed.

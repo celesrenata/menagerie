@@ -20,8 +20,16 @@ Two independent, default-off experiments plus the supporting infrastructure.
 - Runs 2–3 independent full agents, each in its own editor tab and Git
   worktree (`ParallelTaskWorkspace.ts`: private index, unattached snapshot
   commit; source branch/index untouched; ignored files and secrets not copied).
+  *Note (2026-12):* workers now run headless by default
+  (`DEFAULT_WORKER_PRESENTATION`); editor tabs are opt-in (`editor-tabs`).
 - A process-wide pool of three permits (`ParallelTaskPool.ts`) bounds
   concurrency. Workers cannot create further tasks (no nested pools).
+  *Note (2026-12):* the fixed three-permit pool no longer bounds batch
+  concurrency for `parallel_tasks`; the elastic `BoundedElasticScheduler`
+  (`DEFAULT_SCHEDULER_BOUNDS`: 12 live / 8 dispatched, clamped by the user's
+  parallelism policy and seeded from route capacity) governs admission.
+  `ParallelTaskPool` remains for bounded sub-batches such as concurrent native
+  reads (`parallelReadTools.ts` still builds an 8-permit pool).
 - The parent blocks in one tool call, collects every terminal result, and
   reviews the exported patches (`runParallelTasks.ts`, `waitForParallelTask`).
 - Per-worker records and a manifest live under global storage
@@ -42,10 +50,19 @@ Two independent, default-off experiments plus the supporting infrastructure.
   "tier" dropdown (rendered as `$`..`$$$$$`) that sets an `X-OmniRoute-Tier`
   header. Tier is a local-first floor; a model tool call may escalate but not
   drop below the user-selected floor (`userTier`).
+  *Note (2026-12):* this client-side system was removed by
+  `omniroute-integration-design.md` §4. OmniRoute detection is the
+  `openAiIsOmniRoute` flag (no hostname literal), the tier is the global
+  `omniRouteTier` setting surfaced in
+  `webview-ui/src/components/chat/OmniRouteTierDropdown.tsx`, and the header is
+  attached by `omniRouteRequestHeaders` in `src/api/providers/omniroute.ts`.
 
 ### 1.4 Task Board and infra
 - `taskBoard.ts` (`Zoo: Show Task Board`, `zoo-code.getTaskBoard`, 5s snapshots
-  under `task-boards/<window-id>.json`).
+  under `task-boards/<window-id>.json`). *Note (2026-12):* commands are now
+  `menagerie.showTaskBoard` / `menagerie.getTaskBoard` / `menagerie.exportTaskBoard`
+  (extension id `menagerie`), and the snapshot file is keyed by a per-board UUID
+  (`task-boards/<boardId>.json`, `boardId = crypto.randomUUID()`), not the window id.
 - `CachedUiValue.ts`, `WebviewMessageQueue.ts`, `compactEnvironmentDetails.ts`.
 
 Verification at import: `tsc --noEmit` clean across types/src/webview-ui; 29

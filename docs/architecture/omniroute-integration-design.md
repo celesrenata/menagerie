@@ -605,6 +605,14 @@ OmniRoute model id.
    when the corresponding mapping field is unset), so behavior is unchanged for
    users who configure nothing.
 
+> **Superseded detail (2026-12-14):** the middle tier grew into
+> capability-lane routing (see the §5.3 update note): workers are assigned
+> lanes (`reader.fast`/`reader.deep`/`coder.primary`/`reasoning.escalation`),
+> an opt-in published-lane-routing setting can map lanes to OmniRoute's
+> published capability routes, and `coder.primary` spreads across configured
+> code-capable routes. Explicit `route` still wins verbatim and the final
+> fallbacks still end at the parent's model.
+
 This is a pure id pass-through: `runParallelTasks.ts` sets that worker's child
 `apiConfiguration.openAiModelId = resolvedId` on the `TaskExecutionContext`
 returned by `getTaskHandoffContext` (replacing the deleted `withChildRouting`
@@ -644,6 +652,20 @@ Because both defaults fall back to the parent model, the user's stated goal
 once they set the two ids in the OmniRoute tab, while doing nothing keeps today's
 single-model behavior.
 
+> **Update (2026-12-14):** the §5.2/§5.3 resolution has been superseded by
+> capability-lane routing (`src/core/task/parallelWorkerRouting.ts`,
+> `capabilityLanes.ts`, `routeCapacityMap.ts`). Each worker is assigned a lane
+> (`reader.fast` / `reader.deep` / `coder.primary` / `reasoning.escalation`);
+> the model id resolves as: explicit `route` → opt-in published-lane routing
+> (`openAiOmniRoutePublishedLaneRouting` global setting, default off) →
+> `resolveLaneRouteId` (reader lanes use `openAiOmniRouteReaderRouteId`,
+> `coder.primary` round-robins the configured code-capable routes, others use
+> `openAiOmniRouteReasonerRouteId`), with the worker's own profile model and then
+> the parent's model as fallbacks. `roleDefault` survives only as the lane
+> resolver's role-mapping primitive. See
+> `docs/architecture/native-parallel-tasks.md` for the current worker-resolution
+> summary.
+
 ### 5.4 No client placement module
 
 This means **no menagerie-side GPU scheduling module** is built (the companion
@@ -651,6 +673,45 @@ spec's §2.2/§3 `placement` module is explicitly *not* implemented): placement 
 OmniRoute's responsibility, and building a second placement authority in
 menagerie would violate the single-owner goal. Everything menagerie does is pick
 an OmniRoute-published id per worker; OmniRoute admits and places it.
+
+### 5.5 Post-implementation follow-ups (2026-11-29 → 2026-12-03)
+
+Dated record of OmniRoute-path changes that landed after this design was
+implemented; the design's structure and decisions stand, but the implementation
+grew in these areas:
+
+- **Route context windows** (`src/api/providers/omniroute.ts`,
+  `OMNIROUTE_ROUTE_CONTEXT_WINDOWS` + `resolveOmniRouteContextWindow`):
+  Menagerie now measures auto-condense against a per-route served window
+  instead of the flat 128k sane default. Precedence: last-successful published
+  catalog for the profile's server URL → the built-in constant map (e.g.
+  `hybrid/code` 262,144; `hybrid/planner` 163,840; reader routes 65,536 on
+  Granite 4.2 8B — corrected from 147,456 in `dd1dee5ab`;
+  `experimental/inkling`/`experimental/inkling-code` opt-in routes publish the
+  163,840-token slot window, `f8c416110`) → the profile's custom window →
+  `OMNIROUTE_DEFAULT_CONTEXT_WINDOW` (128,000). A task-start read kicks a
+  non-blocking `refreshPublishedCatalogIfStale` (>60 min stale) — the first
+  request is never delayed.
+- **Prompt caching** (`65674ebea`, `src/api/providers/openai.ts`): OmniRoute
+  profiles get `supportsPromptCache: true` unless the profile's custom model
+  info sets it explicitly, so `cache_control` markers ride every OmniRoute
+  request; usage parsing reads the OpenAI-style
+  `prompt_tokens_details.cached_tokens` / `cache_write_tokens` fields in
+  addition to the Anthropic-style ones.
+- **Context-recovery failsafe ladder** (`d07bd6c60`,
+  `src/core/task/contextRescue.ts` + `Task.ts`): a non-recoverable overflow
+  walks `strip_images → force_condense → session_rescue → escalate_model`
+  (each stage once), plain retries stop when a pass makes no progress
+  (<1% shrink), and `context_recovery` is capped at 5 continuations even under
+  "unlimited" Tenacity — which is honored only while locked to
+  `pool/tier1/*` (`isLockedToOmniRouteTier1`). OmniRoute's "Input exceeds
+  maximum input tokens" 400 is classified as a context-window overflow
+  (`dd1dee5ab`, `context-error-handling.ts`) so it enters this ladder instead of
+  retrying forever. Escalation switches the *task* (not the saved profile) to a
+  larger tier-1 route with a bigger window and never leaves tier 1.
+- **Headless CLI path** (`53759c81d`, `apps/cli`): the standalone engine can run
+  OmniRoute as the OpenAI-compatible provider via `OPENAI_BASE_URL` +
+  `OMNIROUTE=1` (sets `openAiIsOmniRoute`); no new provider identifier.
 
 ## 6. Is any OmniRoute-side change needed?
 

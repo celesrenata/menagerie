@@ -4,7 +4,24 @@
 **Date:** 2026-10-16
 **Supersedes:** nothing
 **Companion docs:** `menagerie-lift-baseline.md`, `menagerie-lift-execution-plan.md`,
-`menagerie-lift-results.md`, `native-parallel-tasks.md`
+`menagerie-lift-results.md` (all under `docs/performance/` — audit note
+2026-12-14), `native-parallel-tasks.md`
+
+> **Implementation note (audit 2026-12-14).** The decisions below are unchanged;
+> the landed symbols are: `TaskRef`/`TaskSummary`/`TaskCommand` in
+> `src/core/task/session/types.ts`; `TaskSessionRegistry` in
+> `src/core/task/session/TaskSessionRegistry.ts`; the command router in
+> `src/activate/taskCommandRouter.ts` (`menagerie.openTask` is registered in
+> `src/activate/taskBoard.ts`); the edit transaction as
+> `applyFileWrite`/`EditConflictError` in `src/integrations/editor/EditTransactionService.ts`
+> (consumed by `DiffViewProvider`, not yet by the edit tools directly); per-generation
+> leases via `src/core/task/generationLease.ts` + `InferenceLeasePool`, acquired in
+> `Task.ts` (`acquireGenerationLease`) right before network dispatch; the policy
+> mapping in `src/core/task/resolveUserParallelismPolicy.ts`; and the settings
+> (`workerPresentation`, `taskHome`, `openFilesOnAgentEdit`,
+> `autoRevealAttention`, `rememberTaskNavigation`) in
+> `packages/types/src/global-settings.ts` (the repo's published extension id is
+> `menagerie`, not `zoo-code.*`).
 
 ## Context
 
@@ -40,6 +57,15 @@ coupling task lifetime to view lifetime (the baseline) caused accidental aborts
 when a tab closed. Navigation is therefore pure state (no mutation), and the
 view is disposable.
 
+> *Dated note (audit 2026-12-14):* landed as `TaskCommand` in
+> `src/core/task/session/types.ts` with kinds `open` / `inspect-diff` /
+> `resume` / **`pause`** / **`restart`** / `cancel` — `pause` and `restart`
+> were added beyond the list above (see
+> `menagerie-lift-contracts.md` §1, updated to match). The router is
+> `src/activate/taskCommandRouter.ts`; auto-tab creation is now governed by the
+> `workerPresentation` setting (`src/core/task/session/workerPresentation.ts`,
+> default `headless` = no auto-created editor tab).
+
 ### 2. Background editing is versioned and conflict-checked (C3)
 Before a background write, the integrator snapshots the on-disk bytes + mtime and
 the in-editor buffer dirty flag; after the write it verifies the snapshot is
@@ -48,6 +74,15 @@ coordinator and **the write is never force-retried blindly**. Rationale: the
 baseline `saveDirectly` wrote disk with no guard, so a dirty buffer could clobber
 a concurrent edit. The snapshot/verify is a version check, not a physical
 capability.
+
+> *Dated note (audit 2026-12-14):* landed as
+> `src/integrations/editor/EditTransactionService.ts` (`applyFileWrite`,
+> `EditConflictError` with codes `dirty-buffer` / `path-escape` /
+> `unsafe-revert`, per-path lock, sha256 base hash instead of mtime, records
+> appended to `ChangeIndex`). The conflict surface is consumed by
+> `DiffViewProvider.saveChanges`; the edit tools themselves
+> (`EditFileTool`/`WriteToFileTool`/`ApplyDiffTool`/`ApplyPatchTool`) route
+> writes through `saveChanges` rather than calling `applyFileWrite` directly.
 
 ### 3. Additive DAG discipline (C4)
 Worker specs gain optional, legacy-tolerant fields (`dependsOn`, `filesRead`,

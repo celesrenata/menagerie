@@ -1,6 +1,11 @@
 # Headless Task Engine — Engine/Client Separation Design
 
-**Status:** Draft (decision confirmed 2026-11-23: Tier 1, sidecar container)
+**Status:** Draft (decision confirmed 2026-11-23: Tier 1, sidecar container).
+M0 landed 2026-11-23: `apps/engine` (standalone bundle + boot smoke, commit
+`9555bb0c1`) and the shim's headless boot surface (commit `5757cd9c6`).
+§5–§7, §9, §11 and §12 carry dated notes for what was actually built (audit
+2026-12-14); the M1–M4 design is unchanged.
+
 **Companion docs:** `menagerie-lift-contracts.md` (wire contracts), `task-lifecycle-model.md`
 
 ## 1. Problem
@@ -125,12 +130,23 @@ The existing `TaskCommandName` set is reused **as the command channel**
 | Direction | Message | Payload | Notes |
 |---|---|---|---|
 | client → engine | `TaskCommand: StartNewTask` | `{ text, configuration }` | Engine creates the task in-process and starts the loop. |
-| client → engine | `TaskCommand: SendUserMessage` | `{ text, response }` | Feeds the running loop (approval/follow-up). |
+| client → engine | `TaskCommand: SendMessage` | `{ text?, images? }` | Feeds the running loop (approval/follow-up). |
 | client → engine | `TaskCommand: CancelTask` | `{}` | Cooperative stop (existing cancel path). |
 | client → engine | `TaskCommand: CloseTask` | `{}` | Persist + release (existing semantics). |
 | client → engine | `TaskCommand: GetState` | `{}` | One-shot full `ExtensionState`-shaped snapshot. |
 | engine → client | `TaskEvent: *` | full `RooCodeEventName` stream | Live mirror. |
 | engine → client | `TaskEvent: Attach` | `{ taskSnapshot, sinceEventId }` | Sent on connect; client diffs and renders. |
+
+> **Audit 2026-12-14:** the table above is the *design*; the existing command
+> set in `packages/types/src/ipc.ts` (`TaskCommandName`) is `StartNewTask`,
+> `CancelTask`, `CloseTask`, `ResumeTask`, `SendMessage` (payload `{ text?,
+> images? }` — not "SendUserMessage"), `GetCommands`, `GetModes`, `GetModels`,
+> `DeleteQueuedMessage`. There is **no `GetState` command today**, and the
+> `TaskEvent` stream has **no `Attach` event** — M0 ships neither. What M0
+> proves (`apps/engine/src/__tests__/boot.smoke.test.ts`) is a `GetCommands`
+> round-trip over the real socket; the extension-host `API` server
+> (`src/extension/api.ts`) answers commands and relays results as `TaskEvent`s,
+> which is the shape the engine inherits.
 
 The engine owns **all** side effects: tool execution, MCP, file edits, API
 calls, persistence. The client does no task mutation — it only renders and
@@ -155,8 +171,55 @@ process.env.ROO_CLI_RUNTIME = "1"
 // then serve IPC via @roo-code/ipc (IpcServer), and start the keep-alive probe.
 ```
 
+> **Audit 2026-12-14 — what M0 actually built.** The engine lives in a new
+> workspace package `apps/engine` (`@roo-code/engine`), **not** `src/engine.ts`,
+> and the snippet above shows the old proposed signature — the real shim
+> factory is `createVSCodeAPI(extensionPath, workspacePath, identity?, options?)`
+> (exported alias of `createVSCodeAPIMock` in `packages/vscode-shim`). Instead
+> of hand-building a provider, M0 boots the *real* extension bundle through
+> the shim:
+>
+> - **Entry/build** (`apps/engine/src/index.ts`, bundled by tsup to
+>   `apps/engine/dist/index.js`, ESM, node20; `pnpm --dir apps/engine build`):
+>   `loadConfig()` reads env `ROO_CODE_IPC_SOCKET_PATH` (required),
+>   `ENGINE_EXTENSION_PATH` (required; directory containing `extension.js`),
+>   `ENGINE_WORKSPACE` (default cwd), `ENGINE_STORAGE_DIR` (optional),
+>   `ENGINE_STATUS_PORT` (default `8081`). Boot order: bind the status HTTP
+>   server **first** (so the pod probe can tell "booting" from "dead"), then
+>   `EngineHost.activate()`, then wire `RooCodeEventName` events into a
+>   `StatusTracker`, log `[engine] ready …`, and handle SIGTERM/SIGINT
+>   (close server → dispose host → exit).
+> - **Host** (`apps/engine/src/engine-host.ts`): `EngineHost` implements the
+>   shim's `IExtensionHost` webview handshake (`isInInitialSetup()`,
+>   `markWebviewReady()` → emits a `webviewDidLaunch` message) so
+>   `ClineProvider` boots without a UI. It sets `ROO_CLI_RUNTIME=1`, creates
+>   the shim with `{ appRoot, storageDir }`, publishes it as `global.vscode`
+>   and `global.__extensionHost`, then `require`s the bundle with
+>   `Module._resolveFilename` intercepting `"vscode"` → the shim (require-cache
+>   alias — no esbuild aliasing needed), and calls the bundle's
+>   `activate(vscode.context)`. The returned extension API is the `EngineApi`
+>   (`{ on(event, listener) }`).
+> - **IPC (M0 gap):** M0 does **not** run its own `IpcServer` — the booted
+>   extension's own `API` class (`src/extension/api.ts`) binds the server on
+>   `ROO_CODE_IPC_SOCKET_PATH` because the env var is set, exactly as in the
+>   IDE. The boot smoke test connects an `IpcClient` to that socket.
+> - **Keep-alive** (`apps/engine/src/status-server.ts`, `status-tracker.ts`):
+>   `GET /status` and `GET /healthz` on `ENGINE_STATUS_PORT` (default 8081);
+>   `/status` returns `{ state: "running" | "idle", tasks: [...] }` derived
+>   from the live `RooCodeEventName` stream (`TaskStarted`/`TaskActive`/
+>   `TaskUnpaused` → active; `TaskInteractive`; `TaskIdle`; `TaskResumable`;
+>   `TaskPaused` → idle; `TaskCompleted`; `TaskAborted`), terminal tasks
+>   pruned after 10 minutes. **No mtime heuristic** (see §9).
+> - **Boot smoke** (`apps/engine/src/__tests__/boot.smoke.test.ts`, dedicated
+>   `test:boot` vitest lane; CI step "Run engine headless boot smoke test",
+>   Linux-only — unix-socket transport): builds the real bundles, spawns
+>   `apps/engine/dist/index.js` as a child, waits for `/status` to answer and
+>   the `[engine] ready` line, connects an `IpcClient`, round-trips
+>   `GetCommands` (answered by the in-process `API` server, relayed as a
+>   `TaskEvent`), asserts the storage dir exists, and SIGTERMs the child.
+
 The engine bootstraps the task root from the **same PVC path** the IDE uses
-(`/work/<user>/.code-server/data/...`), so task files, session history, and
+(`/work/<user>/.code-server/data/...` via `ENGINE_STORAGE_DIR`), so task files, session history, and
 settings are shared — the engine is the authoritative in-memory loop over the
 same durable state.
 
@@ -185,6 +248,33 @@ watchers), `commands`, `env`, `languages`, `extensions`. Gaps to fill:
 4. **`ExtensionContext`** — the shim already has a context with
    `Memento`/`SecretStorage`; the engine passes a PVC-rooted storage path.
 
+> **Audit 2026-12-14 — gap status after the M0 commits.**
+>
+> 1. **`vscode.lm`** — still a stub on purpose: `createVSCodeAPIMock` exposes
+>    `lm.selectChatModels` returning `[]` with a comment that the `vscode-lm`
+>    (Copilot) provider is the only consumer and is not used headlessly. The
+>    real provider stack is runtime-agnostic, so the gap stays closed-by-design
+>    unless the LM path is ever wanted in the engine.
+> 2. **`window.show*` prompts** — unchanged: `showQuickPick` returns the first
+>    item, `showInputBox` `""`, `showInformationMessage`/`showWarning…`/
+>    `showErrorMessage` resolve `undefined`, dialogs resolve empty. These are
+>    inert defaults, **not** the designed IPC "decision round-trip"; the
+>    round-trip remains an open item (risk §12.3).
+> 3. **Commit `5757cd9c6` ("complete the headless vscode API surface")** added
+>    the boot-crash surfaces as inert no-ops satisfying the real API types:
+>    tree views (`createTreeView`; reveal/dispose are safe no-ops —
+>    previously extension boot code registering a task board
+>    crashed on `TreeView.reveal`), webview panels (tracked; `dispose`/`reveal`
+>    no-op, `postMessage` resolves false), `showSaveDialog`, `withProgress`
+>    (no-op progress reporter, cancellation token never fires — lets MCP OAuth
+>    `withProgress` flows run headlessly), `env.isTelemetryEnabled` +
+>    `onDidChangeTelemetryEnabled`, and terminal shell-integration events
+>    (`TerminalShellExecution*`, `TerminalDimensionsChange`). It also added
+>    `workspace.getWorkspaceFolder` and an inert `onDidSaveTextDocument`.
+>    Covered by `packages/vscode-shim/src/__tests__/HeadlessSurface.test.ts`.
+> 4. **`ExtensionContext`** — as designed: `EngineHost` passes
+>    `ENGINE_STORAGE_DIR` through as the shim's `storageDir` option.
+
 ### 7.3 Build
 
 Reuse `src/esbuild.mjs`: add an engine entry
@@ -194,6 +284,17 @@ Reuse `src/esbuild.mjs`: add an engine entry
 `module-alias`/`--require` mapping of `"vscode"` → the shim package. (Simplest
 robust option: build-time `alias` in esbuild for the engine bundle, since the
 runtime already bundles to one file.)
+
+> **Audit 2026-12-14 — as built:** no esbuild entry and no `vscode-alias.js`
+> preloader. The engine is its own tsup bundle (`apps/engine/tsup.config.ts`:
+> ESM, `target: node20`, bundles `@roo-code/types` and `@roo-code/vscode-shim`
+> via `noExternal`, keeps `@vscode/ripgrep` external) emitting
+> `apps/engine/dist/index.js`; the extension bundle (`src/dist/extension.js`)
+> stays untouched. The `"vscode"` → shim mapping happens at **runtime** inside
+> `EngineHost.activate()` (a `Module._resolveFilename` intercept plus a
+> `require.cache` entry for `"vscode-mock"`), so one extension bundle serves
+> both the IDE and the engine. Container entrypoint is simply
+> `node apps/engine/dist/index.js` (`pnpm --dir apps/engine start`).
 
 ## 8. Client (extension host) changes
 
@@ -219,6 +320,17 @@ Replace `tools/live-menagerie-status.js` (mtime heuristic) with an engine-served
 ```json
 GET /status  →  { "state": "running" | "idle", "tasks": [ { "id", "status", "updatedAt", "project" } ] }
 ```
+
+> **Audit 2026-12-14:** implemented by `apps/engine/src/status-server.ts` +
+> `status-tracker.ts` (`GET /status`, `GET /healthz`, port from
+> `ENGINE_STATUS_PORT`, default 8081). `state: "running"` ⇔ at least one
+> tracked task is in status `active`, where statuses come from the engine's
+> own `RooCodeEventName` subscriptions in `apps/engine/src/index.ts`
+> (`TaskStarted`/`TaskActive`/`TaskUnpaused` → `active`, `TaskInteractive` →
+> `interactive`, `TaskIdle`/`TaskPaused` → `idle`, `TaskResumable` →
+> `resumable`, `TaskCompleted` → `completed`, `TaskAborted` → `aborted`);
+> terminal tasks are pruned after 10 minutes. `updatedAt` is an ISO string.
+> The endpoint exists; swapping the reaper's mtime sidecar for it is M3.
 
 - `state: "running"` ⇔ any task has an in-flight `Task.run()` (real loop
   state, not mtime).
@@ -246,11 +358,33 @@ Fill `vscode.lm` + prompt round-trip gaps in `@roo-code/vscode-shim`. Boot
 (create → tool call → API → complete) against a real provider. *Accept:*
 task completes; task file on disk identical to in-host run.
 
+> **Audit 2026-12-14 — landed differently (commits `5757cd9c6`,
+> `9555bb0c1`, 2026-11-23).** M0 shipped as the engine package
+> (`apps/engine`) plus the shim's headless boot surface, **not** a Node script
+> in `src/` and not a full task round-trip:
+>
+> - Shim work covered the boot-crash surfaces (tree views, webview panels,
+>   `showSaveDialog`, `withProgress`, telemetry env hooks, terminal
+>   shell-integration events, `getWorkspaceFolder`); `vscode.lm` stayed a
+>   deliberate empty stub and the prompt round-trip gap was **not** filled
+>   (prompts remain inert defaults — see §7.2 and risk §12.3).
+> - Acceptance was downscoped to a **boot smoke**: the real
+>   `apps/engine/dist/index.js` boots the real `src/dist/extension.js`
+>   headlessly, `/status` answers, and an `IpcClient` round-trips
+>   `GetCommands`. No task is created or completed in the smoke. The
+>   original acceptance (one task end-to-end, task file identical to an
+>   in-host run) is still open — fold it into M1/M2 acceptance.
+
 **M1 — Engine process + IPC.**
 `src/engine.ts` entry; `IpcServer` on `ROO_CODE_IPC_SOCKET_PATH`; serve the
 command table + event stream; `Attach` snapshot. *Accept:* two
 clients (a test client + a second attach) see the same live state; a command
 from either client drives the one loop.
+
+> **Audit 2026-12-14:** partially superseded by M0. The engine process exists
+> (`apps/engine/src/index.ts`), but IPC is served by the booted extension's
+> own `API` server rather than an engine-side `IpcServer`; `Attach` and a
+> second-client attach are still unbuilt.
 
 **M2 — Client reattach.**
 Extension host becomes an IPC client when the socket is live; mirroring +
@@ -291,6 +425,14 @@ full loop in the live cluster.
    must be mutually exclusive with the engine (detect socket ⇒ pick one).
 5. **Pod-teardown gap remains** (Tier 2). Until then, a manual `stop` or
    node failure mid-task loses the in-flight loop even though files survive.
+
+6. **Unattended prompts — status after M0 (audit 2026-12-14).** The shim's
+   `showQuickPick`/`showInputBox`/message-prompt defaults are inert
+   (first-item / empty string / `undefined`), so an unattended engine will
+   **not** hang on the first approval — but it will also silently resolve
+   prompts to defaults instead of routing them to an attached client. The
+   decision round-trip in risk 3 above is still unimplemented; this is now a
+   correctness concern (wrong defaults), not a liveness one.
 
 ## 13. Tier 2 preview (out of scope here)
 
