@@ -50,6 +50,7 @@ export class ObservationService {
 	#loop: Promise<void> | undefined
 	#server: http.Server | undefined
 	#onStateChange: ((state: ObservationState) => void) | undefined
+	#onEvent: ((event: NormalizedAgentEvent, taskId?: string) => void) | undefined
 
 	constructor(options: ObservationOptions) {
 		this.#options = options
@@ -60,6 +61,15 @@ export class ObservationService {
 	/** Registers a callback fired on every state transition. */
 	onStateChange(callback: (state: ObservationState) => void): void {
 		this.#onStateChange = callback
+	}
+
+	/**
+	 * Registers a callback fired for every normalized event, with the
+	 * correlated task id when known. Used by the execution controller to
+	 * drive task lifecycle from the observed stream (Phase 2).
+	 */
+	onEvent(callback: (event: NormalizedAgentEvent, taskId?: string) => void): void {
+		this.#onEvent = callback
 	}
 
 	get state(): ObservationState {
@@ -133,6 +143,7 @@ export class ObservationService {
 			if (event.kind === "session.created" && result.taskId !== undefined) {
 				this.registry.bind(event.sessionId, result.taskId)
 			}
+			this.#onEvent?.(event, result.taskId)
 		}
 	}
 }

@@ -1,0 +1,151 @@
+/**
+ * Menagerie engine — execution control server (Operation EXODUS Phase 2).
+ *
+ * The controlled-execution HTTP surface. Unlike the read-only observation
+ * server (:8082), this endpoint mutates: it starts and cancels task
+ * attempts through the `ExecutionController`. It is bound only when
+ * ENGINE_CONTROL_ENABLED is set, and is intended for the trusted control
+ * plane (sidecar-internal or operator tooling), not for public exposure.
+ *
+ * Endpoints (port from ENGINE_CONTROL_PORT, default 8083):
+ * - POST /executions — start an attempt: { taskId, prompt, projectPath?, agent?, model?, permissions? }
+ * - GET  /executions — list attempts (optionally ?taskId=)
+ * - POST /executions/:taskId/cancel — cancel latest attempt: { reason }
+ * - GET  /healthz — liveness
+ */
+
+import http from "node:http"
+import type { ExecutionController } from "./execution-controller.js"
+
+/** Options for the control server. */
+export interface ControlServerOptions {
+	readonly controller: ExecutionController
+	readonly port?: number
+}
+
+/** The validated start-attempt input shape. */
+interface StartInputShape {
+	readonly taskId: string
+	readonly prompt: string
+	readonly projectPath?: string
+	readonly agent?: string
+	readonly model?: string
+	readonly permissions?: { readonly deny?: string[]; readonly ask?: string[]; readonly allow?: string[] }
+}
+
+/** Creates the execution control HTTP server. */
+export function createControlServer(options: ControlServerOptions): http.Server {
+	const { controller } = options
+	return http.createServer((req, res) => {
+		const url = req.url?.split("?")[0]
+		const query = new URL(req.url ?? "/", "http://localhost").searchParams
+
+		if (req.method === "GET" && url === "/healthz") {
+			res.writeHead(200, { "content-type": "text/plain" })
+			res.end("ok")
+			return
+		}
+
+		if (req.method === "GET" && url === "/executions") {
+			const taskId = query.get("taskId") ?? undefined
+			const attempts = controller.list(taskId)
+			res.writeHead(200, { "content-type": "application/json" })
+			res.end(JSON.stringify({ attempts }))
+			return
+		}
+
+		if (req.method === "POST" && url === "/executions") {
+			void readJson(req)
+				.then(async (body) => {
+					const parsed = parseStartBody(body)
+					if (parsed.error !== undefined || parsed.input === undefined) {
+						res.writeHead(400, { "content-type": "application/json" })
+						res.end(JSON.stringify({ error: parsed.error ?? "invalid request" }))
+						return
+					}
+					const attempt = await controller.start(parsed.input)
+					res.writeHead(201, { "content-type": "application/json" })
+					res.end(JSON.stringify({ attempt }))
+				})
+				.catch((error: unknown) => {
+					res.writeHead(500, { "content-type": "application/json" })
+					res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+				})
+			return
+		}
+
+		const cancelMatch = url?.match(/^\/executions\/([^/]+)\/cancel$/)
+		if (req.method === "POST" && cancelMatch?.[1] !== undefined) {
+			const taskId = decodeURIComponent(cancelMatch[1])
+			void readJson(req)
+				.then(async (body) => {
+					const reason = typeof body["reason"] === "string" ? body["reason"] : "cancelled by control server"
+					const attempt = await controller.cancel(taskId, reason)
+					if (attempt === undefined) {
+						res.writeHead(404, { "content-type": "application/json" })
+						res.end(JSON.stringify({ error: `no attempt for task ${taskId}` }))
+						return
+					}
+					res.writeHead(200, { "content-type": "application/json" })
+					res.end(JSON.stringify({ attempt }))
+				})
+				.catch((error: unknown) => {
+					res.writeHead(500, { "content-type": "application/json" })
+					res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+				})
+			return
+		}
+
+		res.writeHead(404)
+		res.end()
+	})
+}
+
+function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+	return new Promise((resolve, reject) => {
+		const chunks: Buffer[] = []
+		req.on("data", (chunk: Buffer) => chunks.push(chunk))
+		req.on("end", () => {
+			const text = Buffer.concat(chunks).toString("utf-8")
+			if (text.trim().length === 0) {
+				resolve({})
+				return
+			}
+			try {
+				resolve(JSON.parse(text) as Record<string, unknown>)
+			} catch {
+				reject(new Error("invalid JSON body"))
+			}
+		})
+		req.on("error", reject)
+	})
+}
+
+function parseStartBody(body: Record<string, unknown>): { input?: StartInputShape; error?: string } {
+	const taskId = body["taskId"]
+	const prompt = body["prompt"]
+	if (typeof taskId !== "string" || taskId.length === 0) return { error: "taskId is required" }
+	if (typeof prompt !== "string" || prompt.length === 0) return { error: "prompt is required" }
+	const input: StartInputShape = {
+		taskId,
+		prompt,
+		...(typeof body["projectPath"] === "string" ? { projectPath: body["projectPath"] } : {}),
+		...(typeof body["agent"] === "string" ? { agent: body["agent"] } : {}),
+		...(typeof body["model"] === "string" ? { model: body["model"] } : {}),
+		...(isPermissions(body["permissions"]) ? { permissions: body["permissions"] } : {}),
+	}
+	return { input }
+}
+
+function isPermissions(value: unknown): value is StartInputShape["permissions"] {
+	if (typeof value !== "object" || value === null) return false
+	const record = value as Record<string, unknown>
+	return (
+		isStringArray(record["deny"]) || isStringArray(record["ask"]) || isStringArray(record["allow"]) ||
+		Object.keys(record).length === 0
+	)
+}
+
+function isStringArray(value: unknown): boolean {
+	return Array.isArray(value) && value.every((item) => typeof item === "string")
+}
