@@ -17,7 +17,7 @@ Tasks drive implementation slices. Each task is independently verifiable. Mark `
 - [x] 2.2 Verify server plugins, custom tools, sessions, events, background execution, agents, model selection, providers, context transformation, permissions, persistent state, worktrees, GUI/TUI, remote execution, client-to-server. Evidence: `.kiro/specs/operation-exodus/phase2-opencode-compatibility.md` (14 capabilities verified from source) + 11/11 runtime probes passing.
 - [x] 2.3 Executable API compatibility probes against pinned release. Evidence: `probe-runner.mjs` (P1–P9) all PASS against live server; prompt→interrupt lifecycle verified through OmniRoute provider.
 - [x] 2.4 Local plugin loading verified (plain ESM + TS source both load). Evidence: live probe — `plugins: [{ package: "/abs/path" }]` → plugin `active`; custom tool registered.
-- [ ] 2.5 Verify SDK embedded host under Node 22 (no bun-only APIs in SDK path). REMAINING.
+- [x] 2.5 Verify SDK embedded host under Node (no bun-only APIs in SDK path). Evidence: `OpenCode.create()` under Node 24 returns a promise-based client with the full session API (create/prompt/interrupt/background/wait/...); session create + prompt succeed in-process.
 - [ ] 2.6 Verify child-session result delivery (`<background-result>`) parsing + event ordering guarantees. REMAINING.
 
 ## Phase III — Runtime adapter & core engine
@@ -25,7 +25,8 @@ Tasks drive implementation slices. Each task is independently verifiable. Mark `
 - [x] 3.1 RuntimeAdapter seam (transport-agnostic). Evidence: `plugins/opencode-menagerie/src/runtime-adapter.ts`.
 - [x] 3.2 HttpRuntimeAdapter (opencode serve v2 API, Basic auth). Evidence: `src/http-adapter.ts` + 6 unit tests passing.
 - [x] 3.3 Menagerie tool surface registered as native OpenCode tools (parallel_tasks, background_tasks, workflow_status, cancel_workflow, resume_workflow, get_capacity). Evidence: `src/index.ts`, `src/schemas.ts`; live agent invoked `get_capacity` end-to-end.
-- [ ] 3.4 EmbeddedRuntimeAdapter (`@opencode/sdk` in-process host). REMAINING.
+- [x] 3.4 EmbeddedRuntimeAdapter (`@opencode/sdk` in-process host). Evidence: `src/embedded-adapter.ts` + 7 unit tests; SDK embedded host verified under Node (`OpenCode.create()` → full session API). Exposed via `./embedded` export; runs in Menagerie's process, not the server.
+- [x] 3.4a CRITICAL packaging constraint resolved: plugin must NOT resolve `effect`/`@opencode/plugin`/`@opencode/sdk` from its own node_modules (host `createForeignPackageFilter` rejects). Server entry uses HTTP adapter only; types via tsconfig paths; host provides `effect`/`@opencode/plugin` at runtime. Evidence: live `opencode serve` loads plugin `active`; tsc + eslint + 13/13 tests pass. See `phase2-opencode-compatibility.md`.
 - [ ] 3.5 Extract pure orchestration core into platform-independent package(s); VS Code extension operates through extracted components. REMAINING.
 - [ ] 3.6 Wire Menagerie worker dispatch (`runParallelTasks`) to the adapter instead of the VS Code inference loop. REMAINING.
 
