@@ -1,0 +1,54 @@
+# Tasks: Operation EXODUS
+
+**Feature:** MEN-EXODUS-001
+**Spec:** `.kiro/specs/operation-exodus/requirements.md`
+
+Tasks drive implementation slices. Each task is independently verifiable. Mark `[x]` when the acceptance criterion is met with evidence (test run, probe output, or committed artifact).
+
+## Phase I — Archaeology & inventory
+
+- [x] 1.1 Repository archaeology: read AGENTS.md + architecture docs; inventory orchestration components, lifecycle reducers, background execution, scheduler/lane management, OmniRoute integrations, capability routing. Evidence: `inventory.json` + archaeology findings in `.kiro/specs/operation-exodus/`.
+- [x] 1.2 Machine-readable dependency & feature-parity inventory. Evidence: `.kiro/specs/operation-exodus/inventory.json` (vscode coupling map, pure-core list, feature parity, test infra).
+- [x] 1.3 Identify VS Code API dependencies blocking headless execution. Evidence: `inventory.json` `vscode_dependency_inventory` (189 files, per-package breakdown, deep-vs-shim classification).
+
+## Phase II — OpenCode compatibility (gates)
+
+- [x] 2.1 Pin upstream OpenCode release + integration harness. Evidence: pinned `v2.5.1` (npm + git tag `d98c6c183c`); probe harness `tests/integration/opencode-probes/probe-runner.mjs` runs against a live `opencode serve`.
+- [x] 2.2 Verify server plugins, custom tools, sessions, events, background execution, agents, model selection, providers, context transformation, permissions, persistent state, worktrees, GUI/TUI, remote execution, client-to-server. Evidence: `.kiro/specs/operation-exodus/phase2-opencode-compatibility.md` (14 capabilities verified from source) + 11/11 runtime probes passing.
+- [x] 2.3 Executable API compatibility probes against pinned release. Evidence: `probe-runner.mjs` (P1–P9) all PASS against live server; prompt→interrupt lifecycle verified through OmniRoute provider.
+- [x] 2.4 Local plugin loading verified (plain ESM + TS source both load). Evidence: live probe — `plugins: [{ package: "/abs/path" }]` → plugin `active`; custom tool registered.
+- [ ] 2.5 Verify SDK embedded host under Node 22 (no bun-only APIs in SDK path). REMAINING.
+- [ ] 2.6 Verify child-session result delivery (`<background-result>`) parsing + event ordering guarantees. REMAINING.
+
+## Phase III — Runtime adapter & core engine
+
+- [x] 3.1 RuntimeAdapter seam (transport-agnostic). Evidence: `plugins/opencode-menagerie/src/runtime-adapter.ts`.
+- [x] 3.2 HttpRuntimeAdapter (opencode serve v2 API, Basic auth). Evidence: `src/http-adapter.ts` + 6 unit tests passing.
+- [x] 3.3 Menagerie tool surface registered as native OpenCode tools (parallel_tasks, background_tasks, workflow_status, cancel_workflow, resume_workflow, get_capacity). Evidence: `src/index.ts`, `src/schemas.ts`; live agent invoked `get_capacity` end-to-end.
+- [ ] 3.4 EmbeddedRuntimeAdapter (`@opencode/sdk` in-process host). REMAINING.
+- [ ] 3.5 Extract pure orchestration core into platform-independent package(s); VS Code extension operates through extracted components. REMAINING.
+- [ ] 3.6 Wire Menagerie worker dispatch (`runParallelTasks`) to the adapter instead of the VS Code inference loop. REMAINING.
+
+## Phase IV — Persistence, recovery & lifecycle
+
+- [ ] 4.1 Fleet/orchestrator persistence across client disconnects; crash recovery tests. REMAINING.
+- [ ] 4.2 Task lifecycle reducers on the new runtime (queued→approved→executing→verifying→…). REMAINING.
+- [ ] 4.3 Cancellation & recovery demonstrated. REMAINING.
+
+## Phase V — Specs, verification & readers
+
+- [ ] 5.1 Executable spec contracts (SpecCompiler/SpecGate/SpecVerifier) on the new runtime. REMAINING.
+- [ ] 5.2 Workflow engine (create_spec/execute_spec/verify_spec/review_changes) on the new runtime. REMAINING.
+- [ ] 5.3 Bounded reader/analysis integration (scout readers, Granite executor) on the new runtime. REMAINING.
+
+## Phase VI — Benchmarks & performance
+
+- [ ] 6.1 Benchmark harness (representative tasks per R8.3). REMAINING.
+- [ ] 6.2 Performance/benchmark evidence report. REMAINING.
+
+## Phase VII — NerveCenter & delivery
+
+- [ ] 7.1 NerveCenter integration (query_memory, resolve_question). REMAINING.
+- [ ] 7.2 Reproducible installation through supported OpenCode mechanisms. REMAINING.
+- [ ] 7.3 Feature-parity matrix + known limitations + operator guide. REMAINING.
+- [ ] 7.4 VS Code extension continues operating as a client of the new runtime. REMAINING.
