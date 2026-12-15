@@ -101,10 +101,50 @@
 4. **Plugin package**: `plugins/opencode-menagerie` — registers Menagerie tools (parallel_tasks, background_tasks, workflow_status, spec tools, capacity, etc.), agents, permissions, storage; delegates execution to the adapter.
 5. **Keep vscode-shim/engine** as the embedded adapter during migration (VS Code runtime must remain available until parity is demonstrated).
 
-## Open questions (to resolve with runtime probes)
+## Runtime probe results (2026-12-15, live server)
 
-- Exact plugin config schema for local path plugins (verify `plugins: [{ package: "/abs/path" }]` loads).
-- Whether `@opencode/sdk` embedded host works under Node 22 (packages are ESM; verify no bun-only APIs in the SDK path).
-- Session event subscription latency/ordering guarantees for orchestration.
-- Permission `assert` behavior when no client is attached (headless).
-- Child-session result delivery format (`<background-result>`) parsing.
+Probe harness: `tests/integration/opencode-probes/probe-runner.mjs` (committed).
+Server: `opencode serve --port 4096` (installed CLI v2.4.4; API contract identical to v2.5.1 for probed surface).
+Config: workspace `opencode.json` with `plugins: [{ package: "/abs/path" }]`.
+
+| Probe | Result | Evidence |
+|---|---|---|
+| P1 server reachable + Basic auth | PASS | HTTP 200 with `opencode:<password>` |
+| P2 session create/get/remove | PASS | `ses_...` ids; DELETE → 204 |
+| P3 child session (parentID) | PASS | child created under parent |
+| P4 event stream (SSE) | PASS | `server.connected` received |
+| P5 plugin inventory | PASS | 103 builtin + local plugin listed |
+| P6 agent inventory | PASS | 7 agents listed |
+| P7 provider/model inventory | PASS | 4 providers (openai, bedrock, opencode, **omniroute**) |
+| P8 permission surface | PASS | `/api/session/:id/permission` reachable |
+| P9 prompt → interrupt lifecycle | PASS | prompt queued, interrupt 200 (OmniRoute provider configured) |
+| P10 local plugin load | PASS | `plugins: [{ package: "/abs/path" }]` → `setup(ctx)` runs; plugin state `active` |
+| P11 custom tool registration | PASS | `ctx.tool.transform` + `tools.add` with Effect Schema → tool registered |
+
+### Verified API shapes (authority: runtime, per mandate)
+
+- Responses wrap in `{ data: ... }`; unwrap before use.
+- `POST /api/session` body `{ title?, parentID?, agent?, model?, permissions? }` → `{ data: { id, projectID, ... } }`.
+- `POST /api/session/:id/prompt` body `{ text, files?, agents?, skills? }` (NOT `parts`).
+- `GET /api/model` lists models (not `/api/config/providers`); `GET /api/provider` lists providers with `settings.baseURL`.
+- Permission list: `GET /api/session/:id/permission`.
+- Plugin config: `{ package: "<absolute path>" }` object form; string form is legacy V1.
+- Plugin module: `export default { id, async setup(ctx) }` — plain JS ESM works (no build step needed for probes).
+- Tool registration: `ctx.tool.transform((tools) => tools.add({ name, description, input: Schema.Struct({...}), output, execute: async (input) => ({ output, content }) }))`.
+- Server auth: HTTP Basic, username `opencode`, password from `OPENCODE_PASSWORD` or generated.
+
+### Notable finding
+
+The operator's global OpenCode config **already configures OmniRoute** as an
+`openai-compatible` provider (`https://omniroute.celestium.life/v1`, models
+`hybrid/code`, `vllm/qwen4-35b-a3b`, ...) — the Menagerie → OmniRoute → OpenCode
+wiring path is already live in the operator's environment.
+
+## Open questions (resolved / remaining)
+
+- ~~Exact plugin config schema for local path plugins~~ → RESOLVED: `{ package: "/abs/path" }`.
+- ~~Plugin module format~~ → RESOLVED: plain ESM `export default { id, setup }` loads.
+- Whether `@opencode/sdk` embedded host works under Node 22 → REMAINING (SDK packages are ESM; verify no bun-only APIs in SDK path).
+- Session event subscription latency/ordering guarantees for orchestration → REMAINING.
+- Permission `assert` behavior when no client is attached (headless) → REMAINING.
+- Child-session result delivery format (`<background-result>`) parsing → REMAINING.
