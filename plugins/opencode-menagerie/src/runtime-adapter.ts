@@ -1,0 +1,112 @@
+/**
+ * Menagerie OpenCode plugin — runtime adapter interface.
+ *
+ * The narrow seam through which the plugin delegates worker execution to
+ * OpenCode sessions instead of running its own inference loop (Operation
+ * EXODUS mandate: "Menagerie must delegate individual agent execution to
+ * OpenCode rather than running a redundant coding-agent inference loop").
+ *
+ * Two implementations are planned:
+ *
+ * - `HttpRuntimeAdapter` — talks to a running `opencode serve` over the v2
+ *   HTTP API (Basic auth). Used for remote servers, Palot, Desktop, and the
+ *   headless deployment.
+ * - `EmbeddedRuntimeAdapter` — uses `@opencode/sdk`'s in-process embedded
+ *   host (fetch transport, no listener). Used for embedded/headless Menagerie
+ *   without a separate server process.
+ *
+ * The adapter is deliberately async and transport-agnostic so the orchestration
+ * core never depends on a concrete transport.
+ */
+
+/** A worker task contract as the orchestration core understands it. */
+export interface WorkerTask {
+	readonly id: string
+	readonly description: string
+	readonly acceptance?: readonly string[]
+	readonly filesWrite?: readonly string[]
+	readonly dependsOn?: readonly string[]
+	readonly deadlineMs?: number
+	readonly priority?: number
+	readonly route?: string
+	readonly readOnly?: boolean
+}
+
+/** The state a worker task is in. Mirrors the Menagerie task reducer states. */
+export type WorkerState =
+	| "queued"
+	| "approved"
+	| "executing"
+	| "verifying"
+	| "rework"
+	| "completed"
+	| "failed"
+	| "cancelled"
+	| "unverified"
+
+/** A worker's current status as reported by the runtime. */
+export interface WorkerStatus {
+	readonly id: string
+	readonly state: WorkerState
+	readonly route?: string
+	readonly attempts: number
+	readonly error?: string
+	readonly sessionId?: string
+}
+
+/** A batch of workers submitted to the runtime. */
+export interface BatchHandle {
+	readonly batchId: string
+}
+
+/** Result of submitting a batch. */
+export interface BatchSubmission {
+	readonly batchId: string
+	readonly accepted: ReadonlyArray<{ readonly id: string; readonly state: WorkerState }>
+	readonly rejected: ReadonlyArray<{ readonly id: string; readonly reason: string }>
+}
+
+/** Options for submitting a batch. */
+export interface SubmitBatchOptions {
+	readonly tasks: readonly WorkerTask[]
+	readonly maxConcurrent?: number
+	readonly signal?: AbortSignal
+}
+
+/** The runtime adapter contract. */
+export interface RuntimeAdapter {
+	/** Submit a batch of worker tasks for execution. */
+	submitBatch(options: SubmitBatchOptions): Promise<BatchSubmission>
+	/** Query the status of one or more workers. */
+	status(query: { readonly batchId?: string; readonly taskId?: string }): Promise<ReadonlyArray<WorkerStatus>>
+	/** Cancel one or more workers. Returns ids actually cancelled and those already settled. */
+	cancel(query: { readonly batchId?: string; readonly taskId?: string; readonly reason?: string }): Promise<{
+		readonly cancelled: readonly string[]
+		readonly alreadySettled: readonly string[]
+	}>
+	/** Resume a cancelled/failed batch. */
+	resume(batchId: string): Promise<{ readonly resumed: boolean; readonly taskIds: readonly string[] }>
+	/** Route capacity as known to the runtime (OmniRoute catalog). */
+	capacity(route?: string): Promise<ReadonlyArray<WorkerCapacity>>
+	/** Dispose of any resources (event subscriptions, etc.). */
+	dispose(): Promise<void>
+}
+
+/** Capacity information for a route. */
+export interface WorkerCapacity {
+	readonly route: string
+	readonly capability: string
+	readonly available: number
+	readonly total: number
+	readonly source?: string
+}
+
+/** Options for constructing an adapter. */
+export interface RuntimeAdapterOptions {
+	/** Base URL of an `opencode serve` instance (HttpRuntimeAdapter). */
+	readonly serverUrl?: string
+	/** Basic-auth password (HttpRuntimeAdapter). */
+	readonly password?: string
+	/** Fetch implementation override (testing). */
+	readonly fetch?: typeof fetch
+}
