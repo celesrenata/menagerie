@@ -28,10 +28,13 @@ if (!api) {
 }
 
 // Start a new task with an initial message.
-await api.startNewTask("Hello, Menagerie API! Let's make a new project...")
+await api.startNewTask({ text: "Hello, Menagerie API! Let's make a new project..." })
 
 // Start a new task with an initial message and images.
-await api.startNewTask("Use this design language", ["data:image/webp;base64,..."])
+await api.startNewTask({ text: "Use this design language", images: ["data:image/webp;base64,..."] })
+
+// Resume a task from history by ID.
+await api.resumeTask("task-id")
 
 // Send a message to the current task.
 await api.sendMessage("Can you fix the @problems?")
@@ -41,6 +44,16 @@ await api.pressPrimaryButton()
 
 // Simulate pressing the secondary button in the chat interface (e.g. 'Reject').
 await api.pressSecondaryButton()
+
+// Approve the current pending ask (e.g. a tool or command approval).
+await api.approveCurrentAsk()
+
+// Cancel the current task.
+await api.cancelCurrentTask()
+
+// Read and update configuration.
+const configuration = api.getConfiguration()
+await api.setConfiguration({ ... })
 ```
 
 **NOTE:** To ensure that the `celesrenata.menagerie` extension is activated before your extension, add it to the `extensionDependencies` in your `package.json`:
