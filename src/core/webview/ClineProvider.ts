@@ -2332,9 +2332,8 @@ export class ClineProvider
 		const needsRebuild = forceRebuild || modelChanged
 
 		if (needsRebuild) {
-			// Use updateApiConfiguration which handles both API handler rebuild and parser sync.
-			// Note: updateApiConfiguration is declared async but has no actual async operations,
-			// so we can safely call it without awaiting.
+			// Use updateApiConfiguration to rebuild the API handler. There is no tool-protocol
+			// switching or tool parser swapping, and the method is synchronous.
 			task.updateApiConfiguration(providerSettings)
 			if (modelChanged && task.restartRequestForModelSwitch()) {
 				this.log(`Restarting the in-flight request of task ${task.taskId} on ${newModelId ?? newProvider}`)

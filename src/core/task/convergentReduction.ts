@@ -39,7 +39,7 @@ export interface ConvergentReductionResult {
 /**
  * Returns the indices of messages that are visible to the model — i.e. not hidden behind a prior
  * truncation and not themselves a truncation boundary marker. Mirrors the visibility test used by
- * the sliding-window truncation in `context-management/index.ts`.
+ * the sliding-window truncation in `src/core/context-management/index.ts`.
  */
 function getVisibleMessageIndices(messages: ApiMessage[]): number[] {
 	return getEffectiveMessageIndices(messages).filter((index) => !messages[index]!.isTruncationMarker)

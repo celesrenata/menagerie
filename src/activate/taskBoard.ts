@@ -224,9 +224,9 @@ function escapeMarkdown(text: string): string {
  *
  * The Menagerie Task Observatory webview is the primary inspection surface.
  * This tree remains for backward compatibility and the on-disk snapshot writer
- * (`task-boards/<id>.json`). The 5-second polling loop, the
- * `onDidChangeSelection` focus-on-selection handler, and the `ViewColumn.Beside`
- * detail panel have been removed.
+ * (`task-boards/<id>.json`). The `onDidChangeSelection` focus-on-selection
+ * handler and the `ViewColumn.Beside` detail panel have been removed; the
+ * board still refreshes on a 5-second polling loop while it is visible.
  */
 export interface TaskBoardRecoveryDeps {
 	outputChannel: vscode.OutputChannel

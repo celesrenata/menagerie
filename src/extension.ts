@@ -71,7 +71,7 @@ let cloudService: CloudService | undefined
 let settingsUpdatedHandler: (() => void) | undefined
 
 /**
- * Check if we should auto-open the Zoo Code sidebar after switching to a worktree.
+ * Check if we should auto-open the Menagerie sidebar after switching to a worktree.
  * This is called during extension activation to handle the worktree auto-open flow.
  */
 async function checkWorktreeAutoOpen(
@@ -101,7 +101,7 @@ async function checkWorktreeAutoOpen(
 
 			outputChannel.appendLine(`[Worktree] Auto-opening Menagerie sidebar for worktree: ${worktreeAutoOpenPath}`)
 
-			// Open the Zoo Code sidebar with a slight delay to ensure UI is ready
+			// Open the Menagerie sidebar with a slight delay to ensure UI is ready
 			setTimeout(async () => {
 				try {
 					await vscode.commands.executeCommand(`${Package.name}.plusButtonClicked`)
@@ -330,7 +330,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	registerCodeActions(context)
 	registerTerminalActions(context)
 
-	// Allows other extensions to activate once Roo is ready.
+	// Allows other extensions to activate once Menagerie is ready.
 	vscode.commands.executeCommand(`${Package.name}.activationCompleted`)
 
 	// Implements the `RooCodeAPI` interface.

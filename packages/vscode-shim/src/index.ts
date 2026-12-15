@@ -100,10 +100,7 @@ export { createVSCodeAPIMock as createVSCodeAPI } from "./vscode.js"
  * ```typescript
  * import { createVSCodeAPI } from '@roo-code/vscode-shim'
  *
- * const vscode = createVSCodeAPI({
- *   extensionPath: '/path/to/extension',
- *   workspacePath: '/path/to/workspace'
- * })
+ * const vscode = createVSCodeAPI('/path/to/extension', '/path/to/workspace')
  *
  * // Set global vscode for extension to use
  * global.vscode = vscode
