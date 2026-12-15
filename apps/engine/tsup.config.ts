@@ -7,6 +7,6 @@ export default defineConfig({
 	sourcemap: true,
 	target: "node20",
 	platform: "node",
-	noExternal: ["@roo-code/types", "@roo-code/vscode-shim"],
+	noExternal: ["@roo-code/types", "@roo-code/vscode-shim", "@menagerie/opencode-events"],
 	external: ["@vscode/ripgrep"],
 })

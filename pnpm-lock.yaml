@@ -156,6 +156,9 @@ importers:
 
   apps/engine:
     dependencies:
+      '@menagerie/opencode-events':
+        specifier: workspace:^
+        version: link:../../packages/opencode-events
       '@roo-code/types':
         specifier: workspace:^
         version: link:../../packages/types
@@ -400,6 +403,24 @@ importers:
       '@types/node-ipc':
         specifier: 9.2.3
         version: 9.2.3
+
+  packages/opencode-events:
+    devDependencies:
+      '@roo-code/config-eslint':
+        specifier: workspace:^
+        version: link:../config-eslint
+      '@roo-code/config-typescript':
+        specifier: workspace:^
+        version: link:../config-typescript
+      '@types/node':
+        specifier: 22.20.1
+        version: 22.20.1
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.12)(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(jsdom@26.1.0)(tsx@4.22.4)(yaml@2.9.0)
 
   packages/telemetry:
     dependencies:

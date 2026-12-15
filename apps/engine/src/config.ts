@@ -4,6 +4,12 @@ export interface EngineConfig {
 	storageDir?: string
 	socketPath: string
 	statusPort: number
+	/** OpenCode server URL for read-only observation (EXODUS Phase 1). Undefined disables observation. */
+	observationServerUrl?: string
+	/** Basic-auth password for the OpenCode server. */
+	observationPassword?: string
+	/** Port for the read-only observation HTTP surface. */
+	observationPort?: number
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
@@ -16,11 +22,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EngineConfig {
 	if (!Number.isInteger(port) || port < 0 || port > 65535)
 		throw new Error(`Invalid ENGINE_STATUS_PORT: ${env.ENGINE_STATUS_PORT}`)
 
+	const observationServerUrl = env.ENGINE_OBSERVATION_SERVER
+	const observationPortRaw = env.ENGINE_OBSERVATION_PORT
+	const observationPort = observationPortRaw === undefined ? undefined : Number(observationPortRaw)
+	if (observationPort !== undefined && (!Number.isInteger(observationPort) || observationPort < 0 || observationPort > 65535))
+		throw new Error(`Invalid ENGINE_OBSERVATION_PORT: ${env.ENGINE_OBSERVATION_PORT}`)
+
 	return {
 		extensionPath,
 		workspacePath: env.ENGINE_WORKSPACE ?? process.cwd(),
 		storageDir: env.ENGINE_STORAGE_DIR,
 		socketPath,
 		statusPort: port,
+		observationServerUrl,
+		observationPassword: env.ENGINE_OBSERVATION_PASSWORD,
+		observationPort: observationPort ?? (observationServerUrl !== undefined ? 8082 : undefined),
 	}
 }
