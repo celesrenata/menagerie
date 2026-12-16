@@ -61,14 +61,65 @@ export interface CreateHandoffInput {
 	readonly followUps?: readonly string[]
 }
 
-/** A minimal in-memory handoff store (the control plane persists durably). */
+/**
+ * An optional durable persistence backend for a {@link HandoffStore}. When
+ * provided, the store hydrates from it on {@link HandoffStore.hydrate} and
+ * saves a snapshot on every mutation, so handoff artifacts survive across
+ * worker sessions and plugin reloads. The OpenCode plugin wires this to
+ * `ctx.storage`; tests and the embedded host can omit it (in-memory only).
+ */
+export interface HandoffPersistence {
+	/** Load all previously persisted artifacts (empty when none). */
+	load(): Promise<readonly HandoffArtifact[]>
+	/** Persist the full current snapshot (replaces what was stored before). */
+	save(artifacts: readonly HandoffArtifact[]): Promise<void>
+}
+
+/** A handoff store: in-memory by default, optionally durable via a backend. */
 export class HandoffStore {
 	#artifacts = new Map<string, HandoffArtifact>()
 	#counter = 0
 	#now: () => number
+	#persistence: HandoffPersistence | undefined
 
-	constructor(now: () => number = Date.now) {
+	constructor(now: () => number = Date.now, persistence?: HandoffPersistence) {
 		this.#now = now
+		this.#persistence = persistence
+	}
+
+	/**
+	 * Attach a persistence backend after construction (the plugin constructs the
+	 * store before `ctx` is available, then wires `ctx.storage` here in setup).
+	 * Does not hydrate; call {@link hydrate} after attaching.
+	 */
+	setPersistence(persistence: HandoffPersistence): void {
+		this.#persistence = persistence
+	}
+
+	/**
+	 * Load persisted artifacts from the backend into the in-memory map. Call
+	 * once after construction when a persistence backend is configured. Idempotent
+	 * and safe to skip when there is no backend.
+	 */
+	async hydrate(): Promise<void> {
+		if (!this.#persistence) return
+		const loaded = await this.#persistence.load()
+		for (const artifact of loaded) {
+			this.#artifacts.set(artifact.id, artifact)
+			// Keep the id counter ahead of any hydrated handoff_N ids.
+			const match = /^handoff_(\d+)$/.exec(artifact.id)
+			if (match) {
+				const n = Number.parseInt(match[1] as string, 10)
+				if (n > this.#counter) this.#counter = n
+			}
+		}
+	}
+
+	/** Persists the current snapshot when a backend is configured. */
+	#persist(): void {
+		if (!this.#persistence) return
+		// Fire-and-forget: persistence is best-effort and must never fail a mutation.
+		void this.#persistence.save([...this.#artifacts.values()]).catch(() => {})
 	}
 
 	/** Creates a handoff artifact from a worker's report. */
@@ -87,6 +138,7 @@ export class HandoffStore {
 			createdAt: this.#now(),
 		}
 		this.#artifacts.set(artifact.id, artifact)
+		this.#persist()
 		return artifact
 	}
 
@@ -106,6 +158,7 @@ export class HandoffStore {
 		if (artifact === undefined) return undefined
 		const updated = { ...artifact, state: "accepted" as const }
 		this.#artifacts.set(id, updated)
+		this.#persist()
 		return updated
 	}
 
@@ -115,7 +168,15 @@ export class HandoffStore {
 		if (artifact === undefined) return undefined
 		const updated = { ...artifact, state: "superseded" as const }
 		this.#artifacts.set(id, updated)
+		this.#persist()
 		return updated
+	}
+
+	/** Removes all artifacts (and persists the empty snapshot). */
+	clear(): void {
+		this.#artifacts.clear()
+		this.#counter = 0
+		this.#persist()
 	}
 }
 

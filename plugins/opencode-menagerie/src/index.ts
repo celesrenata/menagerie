@@ -32,7 +32,13 @@ import {
 import type { RuntimeAdapter } from "./runtime-adapter.js"
 import { HttpRuntimeAdapter } from "./http-adapter.js"
 import { CtxRuntimeAdapter } from "./ctx-adapter.js"
-import { HandoffStore, renderHandoffMarkdown, type CreateHandoffInput } from "./handoff.js"
+import {
+	HandoffStore,
+	renderHandoffMarkdown,
+	type CreateHandoffInput,
+	type HandoffArtifact,
+	type HandoffPersistence,
+} from "./handoff.js"
 import { createRpcBridge, type RpcBridgeMethods, type RpcBridgeTarget } from "./rpc-bridge.js"
 
 export interface MenageriePluginOptions {
@@ -105,11 +111,12 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 	}
 
 	// Phase 6 (ADR §9.6): handoff artifacts + RPC bridge. The handoff store is
-	// in-memory here; the control plane persists artifacts durably. The RPC
-	// bridge exposes the orchestration surface to the OpenCode host. The adapter
-	// is resolved lazily via a getter: the bridge reads `target.adapter` only
-	// when its methods are invoked (after setup has resolved the adapter with
-	// ctx), so no call can observe an unresolved adapter.
+	// backed by ctx.storage when available (durable across sessions/reloads);
+	// otherwise it is in-memory. The RPC bridge exposes the orchestration surface
+	// to the OpenCode host. The adapter is resolved lazily via a getter: the
+	// bridge reads `target.adapter` only when its methods are invoked (after
+	// setup has resolved the adapter with ctx), so no call can observe an
+	// unresolved adapter.
 	const handoffs = new HandoffStore()
 	const rpcBridge: RpcBridgeMethods = createRpcBridge({
 		get adapter(): RuntimeAdapter {
@@ -130,6 +137,15 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 			// capture a non-nullable reference for the tool closures below.
 			setupCtx = ctx
 			const adapter = resolveAdapter(ctx)
+
+			// Make handoff artifacts durable via ctx.storage when available, so they
+			// survive across worker sessions and plugin reloads. Best-effort: a
+			// storage backend that is absent or throws leaves the store in-memory.
+			const storage = (ctx as { storage?: PluginStorage }).storage
+			if (storage) {
+				handoffs.setPersistence(createStoragePersistence(storage))
+				await handoffs.hydrate().catch(() => {})
+			}
 			// --- parallel_tasks -------------------------------------------------
 			await ctx.tool.transform((tools: ToolEditor) => {
 				tools.add({
@@ -358,6 +374,39 @@ interface PluginContext {
 interface ToolEditor {
 	add: (tool: Record<string, unknown>) => void
 	[key: string]: unknown
+}
+
+/** The slice of ctx.storage the handoff persistence backend uses. */
+interface PluginStorage {
+	get(input: { key: string }): Promise<unknown>
+	set(input: { key: string; value?: unknown }): Promise<unknown>
+	scan(input: { prefix?: string; limit?: number }): Promise<{ data?: readonly string[]; next?: string }>
+	remove(input: { key: string }): Promise<unknown>
+}
+
+/** Storage key under which the handoff snapshot is persisted. */
+const HANDOFF_STORAGE_KEY = "menagerie/handoffs"
+
+/**
+ * Build a {@link HandoffPersistence} backend backed by ctx.storage, so handoff
+ * artifacts survive across worker sessions and plugin reloads. The whole
+ * snapshot is stored under a single key (simple and atomic enough for the
+ * plugin's scale); a missing/corrupt value hydrates to empty.
+ */
+function createStoragePersistence(storage: PluginStorage): HandoffPersistence {
+	return {
+		async load(): Promise<readonly HandoffArtifact[]> {
+			try {
+				const value = await storage.get({ key: HANDOFF_STORAGE_KEY })
+				return Array.isArray(value) ? (value as HandoffArtifact[]) : []
+			} catch {
+				return []
+			}
+		},
+		async save(artifacts: readonly HandoffArtifact[]): Promise<void> {
+			await storage.set({ key: HANDOFF_STORAGE_KEY, value: artifacts })
+		},
+	}
 }
 
 function toWorkerTask(contract: Record<string, unknown>) {
