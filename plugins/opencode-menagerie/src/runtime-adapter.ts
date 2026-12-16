@@ -103,6 +103,34 @@ export interface SubmitBatchOptions {
 	readonly notifySession?: string
 }
 
+/**
+ * A structured orchestration lifecycle event. The adapter records these as
+ * workers/batches/verifiers transition, giving the platform an observable
+ * audit trail (METAMORPHOSIS Phase 6). Events are append-only and bounded.
+ */
+export interface OrchestrationEvent {
+	/** Monotonic sequence number within the adapter. */
+	readonly seq: number
+	/** When the event occurred (epoch ms). */
+	readonly at: number
+	/** The event kind. */
+	readonly kind:
+		| "batch.submitted"
+		| "worker.queued"
+		| "worker.executing"
+		| "worker.completed"
+		| "worker.failed"
+		| "worker.cancelled"
+		| "worker.unverified"
+		| "worker.verifier"
+		| "worker.fixer"
+		| "batch.finished"
+	readonly taskId?: string
+	readonly batchId?: string
+	/** Free-form detail (state, role, error message, counts). */
+	readonly detail?: string
+}
+
 /** The runtime adapter contract. */
 export interface RuntimeAdapter {
 	/** Submit a batch of worker tasks for execution. */
@@ -118,6 +146,11 @@ export interface RuntimeAdapter {
 	resume(batchId: string): Promise<{ readonly resumed: boolean; readonly taskIds: readonly string[] }>
 	/** Route capacity as known to the runtime (OmniRoute catalog). */
 	capacity(route?: string): Promise<ReadonlyArray<WorkerCapacity>>
+	/**
+	 * Recent orchestration lifecycle events, newest last. Bounded ring buffer;
+	 * `limit` caps how many are returned (most recent). Observability only.
+	 */
+	events(query?: { readonly limit?: number; readonly taskId?: string }): Promise<ReadonlyArray<OrchestrationEvent>>
 	/** Dispose of any resources (event subscriptions, etc.). */
 	dispose(): Promise<void>
 }

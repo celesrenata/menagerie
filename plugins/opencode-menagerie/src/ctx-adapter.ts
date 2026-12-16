@@ -16,6 +16,7 @@
 
 import type {
 	BatchSubmission,
+	OrchestrationEvent,
 	RuntimeAdapter,
 	SubmitBatchOptions,
 	WorkerCapacity,
@@ -81,6 +82,10 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	// post in-chat status notifications as workers settle.
 	#notifySessions = new Map<string, string>()
 	#capacity: CapacityProvider | undefined
+	// Observability: a bounded ring buffer of orchestration lifecycle events
+	// (batch/worker/verifier transitions), newest last. Exposed via events().
+	#events: OrchestrationEvent[] = []
+	#eventSeq = 0
 
 	constructor(ctx: CtxLike, capacity?: CapacityProvider) {
 		this.#ctx = ctx
@@ -138,8 +143,10 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		}
 
 		// Mark every valid task queued up front so status reflects the whole batch.
+		this.#record("batch.submitted", { batchId, detail: `${valid.length} task(s)` })
 		for (const task of valid) {
 			this.#status.set(task.id, { id: task.id, state: "queued", route: task.route, attempts: 0 })
+			this.#record("worker.queued", { taskId: task.id, batchId })
 			accepted.push({ id: task.id, state: "queued" })
 		}
 		this.#batches.set(batchId, new Set(valid.map((task) => task.id)))
@@ -271,6 +278,7 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	async #runWorker(task: WorkerTask, sessionId: string, batchId: string, signal?: AbortSignal): Promise<void> {
 		try {
 			this.#status.set(task.id, { ...this.get(task.id), state: "executing" })
+			this.#record("worker.executing", { taskId: task.id, batchId })
 			await this.#ctx.session.prompt({ sessionID: sessionId, text: buildWorkerPrompt(task) })
 			// Wait for the session to finish. ctx.session.wait is the in-process
 			// completion signal; fall back to polling get() if wait is unavailable.
@@ -281,16 +289,34 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			// correctness. Workers without a verification policy settle as completed.
 			const finalState = await this.#runVerification(task, batchId, signal)
 			this.#status.set(task.id, { ...this.get(task.id), state: finalState, attempts: 1 })
+			this.#recordWorkerSettled(task.id, batchId, finalState)
 			await this.#notifyWorkerSettled(batchId, task.id, finalState)
 		} catch (error) {
 			const state = signal?.aborted ? "cancelled" : "failed"
+			const message = error instanceof Error ? error.message : String(error)
 			this.#status.set(task.id, {
 				...this.get(task.id),
 				state,
-				error: error instanceof Error ? error.message : String(error),
+				error: message,
 			})
+			this.#recordWorkerSettled(task.id, batchId, state, message)
 			await this.#notifyWorkerSettled(batchId, task.id, state)
 		}
+	}
+
+	/** Record the terminal lifecycle event for a worker, mapped from its state. */
+	#recordWorkerSettled(taskId: string, batchId: string, state: WorkerState, detail?: string): void {
+		const kind =
+			state === "completed"
+				? "worker.completed"
+				: state === "failed"
+					? "worker.failed"
+					: state === "cancelled"
+						? "worker.cancelled"
+						: state === "unverified"
+							? "worker.unverified"
+							: "worker.queued"
+		this.#record(kind, { taskId, batchId, detail })
 	}
 
 	/**
@@ -363,6 +389,11 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		signal?: AbortSignal,
 	): Promise<{ state: WorkerTerminalState; result: { status?: string } }> {
 		const roleId = `${task.id}:${role}:${crypto.randomUUID().slice(0, 8)}`
+		this.#record(role === "verifier" ? "worker.verifier" : "worker.fixer", {
+			taskId: task.id,
+			batchId,
+			detail: role,
+		})
 		try {
 			const session = await this.#ctx.session.create({ title: `menagerie:${roleId}` })
 			const prompt = buildVerifierPrompt(task, role)
@@ -395,6 +426,10 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		const states = [...batch].map((id) => this.#status.get(id)?.state ?? "unknown")
 		const completed = states.filter((s) => s === "completed").length
 		const failed = states.filter((s) => s === "failed" || s === "cancelled").length
+		this.#record("batch.finished", {
+			batchId,
+			detail: `${completed} completed, ${failed} failed/cancelled, ${states.length} total`,
+		})
 		await this.#notify(
 			batchId,
 			`[menagerie] batch ${batchId} finished: ${completed} completed, ${failed} failed/cancelled, ${states.length} total.`,
@@ -514,6 +549,41 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 				total: c.capacity,
 				source: "provider-inventory",
 			}))
+	}
+
+	/**
+	 * Record an orchestration lifecycle event into the bounded ring buffer.
+	 * Never throws: observability must not fail the orchestration it observes.
+	 */
+	#record(kind: OrchestrationEvent["kind"], detail?: { taskId?: string; batchId?: string; detail?: string }): void {
+		this.#eventSeq += 1
+		this.#events.push({
+			seq: this.#eventSeq,
+			at: Date.now(),
+			kind,
+			taskId: detail?.taskId,
+			batchId: detail?.batchId,
+			detail: detail?.detail,
+		})
+		// Bound the buffer: keep the most recent 500 events.
+		const MAX_EVENTS = 500
+		if (this.#events.length > MAX_EVENTS) {
+			this.#events.splice(0, this.#events.length - MAX_EVENTS)
+		}
+	}
+
+	async events(query?: {
+		readonly limit?: number
+		readonly taskId?: string
+	}): Promise<ReadonlyArray<OrchestrationEvent>> {
+		let events = this.#events
+		if (query?.taskId) {
+			events = events.filter((e) => e.taskId === query.taskId)
+		}
+		if (query?.limit !== undefined && query.limit >= 0) {
+			events = events.slice(-query.limit)
+		}
+		return events
 	}
 
 	async dispose(): Promise<void> {

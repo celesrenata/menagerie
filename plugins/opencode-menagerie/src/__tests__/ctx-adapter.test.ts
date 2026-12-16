@@ -216,3 +216,53 @@ describe("verification gate integration", () => {
 		expect(creates).toHaveLength(1)
 	})
 })
+
+describe("observability event log", () => {
+	it("records batch.submitted and worker.queued on submit", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		const events = await adapter.events()
+		expect(events.some((e) => e.kind === "batch.submitted")).toBe(true)
+		expect(events.some((e) => e.kind === "worker.queued" && e.taskId === "t1")).toBe(true)
+	})
+
+	it("records worker lifecycle through to completion", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const events = await adapter.events()
+		expect(events.some((e) => e.kind === "worker.executing")).toBe(true)
+		expect(events.some((e) => e.kind === "worker.completed")).toBe(true)
+		expect(events.some((e) => e.kind === "batch.finished")).toBe(true)
+	})
+
+	it("filters events by taskId and caps by limit", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({
+			tasks: [
+				{ id: "a", description: "x" },
+				{ id: "b", description: "y" },
+			],
+		})
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const forA = await adapter.events({ taskId: "a" })
+		expect(forA.every((e) => e.taskId === "a" || e.taskId === undefined)).toBe(true)
+		const limited = await adapter.events({ limit: 1 })
+		expect(limited.length).toBeLessThanOrEqual(1)
+	})
+
+	it("records verifier events when verification is required", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({
+			tasks: [{ id: "t1", description: "x", verification: { required: true, criteria: ["works"] } }],
+		})
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const events = await adapter.events()
+		expect(events.some((e) => e.kind === "worker.verifier")).toBe(true)
+	})
+})

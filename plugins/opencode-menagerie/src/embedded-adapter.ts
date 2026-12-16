@@ -15,6 +15,7 @@
 import { OpenCode } from "@opencode/sdk"
 import type {
 	BatchSubmission,
+	OrchestrationEvent,
 	RuntimeAdapter,
 	SubmitBatchOptions,
 	WorkerCapacity,
@@ -172,6 +173,16 @@ export class EmbeddedRuntimeAdapter implements RuntimeAdapter {
 		// Capacity is owned by the orchestration core (OmniRoute catalog); the embedded
 		// host has no provider inventory of its own, so report nothing.
 		void route
+		return []
+	}
+
+	async events(query?: {
+		readonly limit?: number
+		readonly taskId?: string
+	}): Promise<ReadonlyArray<OrchestrationEvent>> {
+		// The embedded adapter does not maintain an event ring buffer (it is a
+		// thin SDK wrapper); report no events rather than invent them.
+		void query
 		return []
 	}
 

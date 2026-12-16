@@ -25,6 +25,9 @@ class FakeAdapter implements RuntimeAdapter {
 	async capacity() {
 		return this.capacities
 	}
+	async events() {
+		return []
+	}
 	async dispose() {}
 }
 

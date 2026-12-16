@@ -10,6 +10,7 @@
 
 import type {
 	BatchSubmission,
+	OrchestrationEvent,
 	RuntimeAdapter,
 	RuntimeAdapterOptions,
 	SubmitBatchOptions,
@@ -44,6 +45,9 @@ export class HttpRuntimeAdapter implements RuntimeAdapter {
 	#batches = new Map<string, Set<string>>()
 	#status = new Map<string, WorkerStatus>()
 	#eventController: AbortController | undefined
+	// Observability: bounded ring buffer of orchestration lifecycle events.
+	#events: OrchestrationEvent[] = []
+	#eventSeq = 0
 
 	constructor(options: RuntimeAdapterOptions) {
 		this.#baseUrl = options.serverUrl ?? "http://127.0.0.1:4096"
@@ -97,6 +101,7 @@ export class HttpRuntimeAdapter implements RuntimeAdapter {
 		}
 
 		const valid = tasks.filter((task) => !validateTask(task))
+		this.#record("batch.submitted", { batchId, detail: `${valid.length} task(s)` })
 		for (const task of valid) {
 			try {
 				const session = await this.#request<ServerSession>("POST", "/api/session", {
@@ -105,6 +110,7 @@ export class HttpRuntimeAdapter implements RuntimeAdapter {
 					permissions: task.readOnly ? readOnlyPermissions() : undefined,
 				})
 				this.#status.set(task.id, { id: task.id, state: "queued", route: task.route, attempts: 0, sessionId: session.id })
+				this.#record("worker.queued", { taskId: task.id, batchId })
 				accepted.push({ id: task.id, state: "queued" })
 				// Kick off the prompt without awaiting completion (background execution).
 				void this.#runWorker(task, session.id, batchId, options.signal)
@@ -120,6 +126,7 @@ export class HttpRuntimeAdapter implements RuntimeAdapter {
 	async #runWorker(task: WorkerTask, sessionId: string, batchId: string, signal?: AbortSignal): Promise<void> {
 		try {
 			this.#status.set(task.id, { ...this.get(task.id), state: "executing" })
+			this.#record("worker.executing", { taskId: task.id, batchId })
 			await this.#request("POST", `/api/session/${sessionId}/prompt`, {
 				text: buildWorkerPrompt(task),
 			})
@@ -127,12 +134,19 @@ export class HttpRuntimeAdapter implements RuntimeAdapter {
 			// better signal but polling is transport-independent and adequate for the adapter.
 			await this.#waitForCompletion(sessionId, signal)
 			this.#status.set(task.id, { ...this.get(task.id), state: "completed", attempts: 1 })
+			this.#record("worker.completed", { taskId: task.id, batchId })
 		} catch (error) {
 			const state = signal?.aborted ? "cancelled" : "failed"
+			const message = error instanceof Error ? error.message : String(error)
 			this.#status.set(task.id, {
 				...this.get(task.id),
 				state,
-				error: error instanceof Error ? error.message : String(error),
+				error: message,
+			})
+			this.#record(state === "cancelled" ? "worker.cancelled" : "worker.failed", {
+				taskId: task.id,
+				batchId,
+				detail: message,
 			})
 		}
 	}
@@ -238,6 +252,40 @@ export class HttpRuntimeAdapter implements RuntimeAdapter {
 		} catch {
 			return []
 		}
+	}
+
+	/**
+	 * Record an orchestration lifecycle event into the bounded ring buffer.
+	 * Never throws: observability must not fail the orchestration it observes.
+	 */
+	#record(kind: OrchestrationEvent["kind"], detail?: { taskId?: string; batchId?: string; detail?: string }): void {
+		this.#eventSeq += 1
+		this.#events.push({
+			seq: this.#eventSeq,
+			at: Date.now(),
+			kind,
+			taskId: detail?.taskId,
+			batchId: detail?.batchId,
+			detail: detail?.detail,
+		})
+		const MAX_EVENTS = 500
+		if (this.#events.length > MAX_EVENTS) {
+			this.#events.splice(0, this.#events.length - MAX_EVENTS)
+		}
+	}
+
+	async events(query?: {
+		readonly limit?: number
+		readonly taskId?: string
+	}): Promise<ReadonlyArray<OrchestrationEvent>> {
+		let events = this.#events
+		if (query?.taskId) {
+			events = events.filter((e) => e.taskId === query.taskId)
+		}
+		if (query?.limit !== undefined && query.limit >= 0) {
+			events = events.slice(-query.limit)
+		}
+		return events
 	}
 
 	async dispose(): Promise<void> {
