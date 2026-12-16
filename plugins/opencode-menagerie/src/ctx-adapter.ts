@@ -300,10 +300,14 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		for (const id of admit) {
 			const task = queue.find((t) => t.id === id)
 			if (!task) continue
+			// Execution trace (CONVERGENCE §9): record WHY this task was admitted
+			// (its adaptive-scheduling position), so the trace shows the adaptive
+			// scheduler participated in the admission decision.
+			const position = ordered.findIndex((t) => t.id === id)
 			this.#record("worker.admitted", {
 				taskId: task.id,
 				batchId,
-				detail: `admitted under policy ceiling`,
+				detail: `adaptive order ${position + 1}/${ordered.length} under policy ceiling`,
 			})
 			void this.#launch(task, batchId, signal)
 		}
@@ -352,6 +356,14 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 				try {
 					const isolation = await this.#isolator.provision(task.id)
 					this.#isolation.set(task.id, isolation)
+					// Execution trace (CONVERGENCE §9): record that workspace isolation
+					// was provisioned for this worker, so the trace shows the isolation
+					// module participated in real execution.
+					this.#record("worker.isolated", {
+						taskId: task.id,
+						batchId,
+						detail: `isolation ${isolation.kind}${isolation.directory ? ` at ${isolation.directory}` : ""}`,
+					})
 				} catch {
 					// Isolation is best-effort; fall back to write-boundary rules.
 				}
