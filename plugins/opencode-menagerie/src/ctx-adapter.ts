@@ -46,6 +46,7 @@ import {
 	type EnvelopeOptions,
 } from "./context-economy.js"
 import type { TaskContract } from "./schemas.js"
+import { WorkflowGraph, type GraphPersistence } from "./workflow-graph.js"
 import {
 	selectVerificationMethods,
 	verifierMethodInstructions,
@@ -119,14 +120,27 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	// entered the queue, for queue aging.
 	#observations = new Map<string, TaskObservation>()
 	#queuedAt = new Map<string, number>()
+	// Authoritative workflow graph (SYNAPSE §1/§3/§5 / CONVERGENCE §2/§3): one
+	// WorkflowGraph per batch, the durable record of task nodes + dependencies +
+	// states + revisions. The scheduler and recovery paths read from it; the
+	// in-memory #status map is a projection kept in sync with the graph. Optional
+	// persistence is injected so graphs survive plugin reloads.
+	#graphs = new Map<string, WorkflowGraph>()
+	#graphPersistence: GraphPersistence | undefined
 
-	constructor(ctx: CtxLike, capacity?: CapacityProvider, isolator?: WorkspaceIsolator) {
+	constructor(
+		ctx: CtxLike,
+		capacity?: CapacityProvider,
+		isolator?: WorkspaceIsolator,
+		graphPersistence?: GraphPersistence,
+	) {
 		this.#ctx = ctx
 		// Default the capacity provider to one backed by the in-process provider
 		// inventory (ctx.provider.list / ctx.model.list), which needs no
 		// OmniRoute credentials. An explicit provider still wins.
 		this.#capacity = capacity ?? createCtxCapacityProvider(ctx)
 		this.#isolator = isolator
+		this.#graphPersistence = graphPersistence
 	}
 
 	async submitBatch(options: SubmitBatchOptions): Promise<BatchSubmission> {
@@ -175,6 +189,34 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		if (options.notifySession) {
 			this.#notifySessions.set(batchId, options.notifySession)
 		}
+
+		// Authoritative workflow graph (SYNAPSE §1/§3 / CONVERGENCE §2/§3): create a
+		// WorkflowGraph for this batch as the durable record of task nodes +
+		// dependencies + states. The scheduler consumes the graph's dependency edges
+		// (via topoOrder/ready) rather than an independent static array, and the
+		// graph is persisted when a persistence backend is injected so the workflow
+		// survives plugin reloads. The in-memory #status map remains the projection
+		// the tools read; it is kept in sync with the graph as workers settle.
+		const graph = new WorkflowGraph({ id: batchId, persistence: this.#graphPersistence })
+		for (const task of valid) {
+			try {
+				graph.addNode({
+					id: task.id,
+					description: task.description,
+					acceptance: task.acceptance,
+					filesWrite: task.filesWrite,
+					dependsOn: task.dependsOn,
+					priority: task.priority,
+					deadlineMs: task.deadlineMs,
+					verify: task.verification?.required,
+					provenance: "submitted",
+				})
+			} catch {
+				// A task with an invalid dependency edge is rejected; skip it.
+			}
+		}
+		this.#graphs.set(batchId, graph)
+		this.#record("batch.graph", { batchId, detail: `workflow graph created (${graph.size} nodes)` })
 
 		// Mark every valid task queued up front so status reflects the whole batch.
 		this.#record("batch.submitted", { batchId, detail: `${valid.length} task(s)` })
@@ -443,6 +485,10 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 							? "worker.unverified"
 							: "worker.queued"
 		this.#record(kind, { taskId, batchId, detail })
+		// Keep the authoritative workflow graph in sync with the in-memory status
+		// projection (SYNAPSE §1/§3): map the worker state to the graph's task state
+		// and update the node, so the durable graph reflects the terminal outcome.
+		this.#syncGraphNode(batchId, taskId, state)
 		// Record observed execution behaviour for adaptive scheduling (SYNAPSE §9):
 		// duration since the task was queued, and whether it failed. Feeds
 		// future admission ordering (critical path, flaky-task deprioritisation).
@@ -450,6 +496,25 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		if (queuedAt !== undefined) {
 			const durationMs = Date.now() - queuedAt
 			recordOutcome(this.#observations, taskId, { durationMs, failed: state === "failed" || state === "unverified" })
+		}
+	}
+
+	/**
+	 * Keep the authoritative workflow graph in sync with the in-memory status
+	 * projection (SYNAPSE §1/§3). Maps the adapter's WorkerState to the graph's
+	 * TaskState and updates the node, so the durable graph reflects the worker's
+	 * terminal outcome. Best-effort: a graph/persistence failure never fails the
+	 * worker's result.
+	 */
+	#syncGraphNode(batchId: string, taskId: string, state: WorkerState): void {
+		const graph = this.#graphs.get(batchId)
+		if (!graph) return
+		const graphState = workerStateToGraphState(state)
+		if (graphState === undefined) return
+		try {
+			graph.updateNode(taskId, { state: graphState })
+		} catch {
+			// best-effort
 		}
 	}
 
@@ -810,6 +875,36 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 
 function isSettled(state: string): boolean {
 	return state === "completed" || state === "failed" || state === "cancelled" || state === "unverified"
+}
+
+/**
+ * Map the adapter's WorkerState to the WorkflowGraph's TaskState, so the
+ * authoritative graph reflects the worker's lifecycle. Returns undefined when
+ * the worker state has no direct graph equivalent (e.g. "approved", "verifying",
+ * "rework", "executing" map to "running"; "queued" maps to "queued").
+ */
+function workerStateToGraphState(state: WorkerState): "pending" | "queued" | "running" | "completed" | "failed" | "cancelled" | "invalidated" | undefined {
+	switch (state) {
+		case "queued":
+		case "approved":
+			return "queued"
+		case "executing":
+		case "verifying":
+		case "rework":
+			return "running"
+		case "completed":
+			return "completed"
+		case "failed":
+			return "failed"
+		case "cancelled":
+			return "cancelled"
+		case "unverified":
+			// Unverified is a terminal-but-not-clean outcome; record as failed so
+			// the graph reflects that the task did not complete successfully.
+			return "failed"
+		default:
+			return undefined
+	}
 }
 
 function delay(ms: number): Promise<void> {

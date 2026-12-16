@@ -116,6 +116,7 @@ export interface OrchestrationEvent {
 	/** The event kind. */
 	readonly kind:
 		| "batch.submitted"
+		| "batch.graph"
 		| "worker.queued"
 		| "worker.admitted"
 		| "worker.executing"
