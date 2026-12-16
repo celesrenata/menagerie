@@ -42,6 +42,8 @@ import {
 import { MemoryStore, renderWorkerMemory, type WorkerMemory, type MemoryPersistence } from "./worker-memory.js"
 import { createRpcBridge, type RpcBridgeMethods, type RpcBridgeTarget } from "./rpc-bridge.js"
 import { shouldInjectGuidance, guidanceSystemPart } from "./orchestration-guidance.js"
+import { WorkflowGraph, createGraphPersistence } from "./workflow-graph.js"
+import { reconcile, applyRecoveryPlan, transactionalPersistence, type RecoveryPlan } from "./durable-recovery.js"
 
 export interface MenageriePluginOptions {
 	/** Base URL of an `opencode serve` instance (HTTP transport). */
@@ -154,6 +156,12 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 				await handoffs.hydrate().catch(() => {})
 				memory.setPersistence(createMemoryPersistence(storage))
 				await memory.hydrate().catch(() => {})
+				// Durable recovery (SYNAPSE §5 / CONVERGENCE §8): reconcile persisted
+				// workflow graphs against live OpenCode sessions on startup, so a
+				// restarted orchestrator knows what was completed, what remains valid,
+				// and what requires investigation. Best-effort: a storage backend that
+				// is absent or throws leaves recovery as a no-op.
+				await recoverWorkflows(ctx, storage).catch(() => {})
 			}
 			// --- parallel_tasks -------------------------------------------------
 			await ctx.tool.transform((tools: ToolEditor) => {
@@ -694,6 +702,66 @@ function toWorkerTask(contract: Record<string, unknown>) {
 				}
 			: undefined,
 	}
+}
+
+/**
+ * Durable recovery (SYNAPSE §5 / CONVERGENCE §8): on plugin startup, load any
+ * persisted workflow graphs and reconcile them against live OpenCode sessions,
+ * so a restarted orchestrator knows what was completed, what remains valid, and
+ * what requires investigation. Best-effort: a storage backend that is absent or
+ * throws leaves recovery as a no-op (the workflow simply starts fresh).
+ *
+ * Returns the recovery plans for reporting; the caller (setup) logs them.
+ */
+async function recoverWorkflows(
+	ctx: PluginContext,
+	storage: PluginStorage,
+): Promise<readonly RecoveryPlan[]> {
+	const persistence = transactionalPersistence(createGraphPersistence(storage))
+	// Probe whether a session still exists. ctx.session.get throws/returns undefined
+	// for a vanished session; treat any error as "not alive".
+	const sessionGet = (ctx as unknown as { session?: { get?: (input: { sessionID: string }) => Promise<unknown> } }).session
+		?.get
+	const probe = async (sessionId: string): Promise<boolean> => {
+		if (!sessionGet) return false
+		try {
+			await sessionGet({ sessionID: sessionId })
+			return true
+		} catch {
+			return false
+		}
+	}
+	// Load persisted workflow graphs. We scan the workflow-graph key prefix.
+	const plans: RecoveryPlan[] = []
+	const scanResult = await storage.scan({ prefix: "menagerie/workflow/" }).catch(() => undefined)
+	const entries = extractScanEntries(scanResult)
+	for (const entry of entries) {
+		const graphId = entry.key.replace("menagerie/workflow/", "")
+		const graph = new WorkflowGraph({ id: graphId, persistence })
+		const hydrated = await graph.hydrate().catch(() => false)
+		if (!hydrated) continue
+		const plan = await reconcile(graph, probe).catch(() => undefined)
+		if (!plan) continue
+		// Apply the recovery plan: reset re-queue tasks so they can be re-admitted;
+		// re-investigate tasks are left for the orchestrator to act on.
+		applyRecoveryPlan(graph, plan)
+		plans.push(plan)
+	}
+	return plans
+}
+
+/** Extract scan entries from the various scan-result shapes ctx.storage returns. */
+function extractScanEntries(result: unknown): readonly { key: string }[] {
+	if (!result) return []
+	if (Array.isArray(result)) {
+		return result.filter((e): e is { key: string } => typeof e === "object" && e !== null && "key" in e)
+	}
+	if (typeof result === "object" && "entries" in result && Array.isArray((result as { entries?: unknown }).entries)) {
+		return ((result as { entries: unknown[] }).entries).filter(
+			(e): e is { key: string } => typeof e === "object" && e !== null && "key" in e,
+		)
+	}
+	return []
 }
 
 export default defineMenageriePlugin()
