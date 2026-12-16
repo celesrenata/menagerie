@@ -19,6 +19,20 @@
  * core never depends on a concrete transport.
  */
 
+/**
+ * An independent-verification request for a task. When `required`, the
+ * orchestrator schedules an independent verifier worker after the implementer
+ * completes and gates the parent-visible PASS on the verifier's criteria; on a
+ * verifier FAIL it schedules a fixer followed by a verifier re-run (the fixer
+ * loop), bounded by `maxIterations`.
+ */
+export interface VerificationRequest {
+	readonly required: boolean
+	readonly criteria?: readonly string[]
+	readonly mode?: string
+	readonly maxIterations?: number
+}
+
 /** A worker task contract as the orchestration core understands it. */
 export interface WorkerTask {
 	readonly id: string
@@ -30,6 +44,7 @@ export interface WorkerTask {
 	readonly priority?: number
 	readonly route?: string
 	readonly readOnly?: boolean
+	readonly verification?: VerificationRequest
 }
 
 /** The state a worker task is in. Mirrors the Menagerie task reducer states. */

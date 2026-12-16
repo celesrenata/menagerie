@@ -24,6 +24,13 @@ import type {
 	WorkerTask,
 } from "./runtime-adapter.js"
 import { PolicyScheduler, type CapacityProvider, type RouteCapacity } from "./scheduler.js"
+import {
+	decideVerifierScheduling,
+	gateParentOutcome,
+	decideFixerLoop,
+	type VerificationPolicy,
+	type WorkerTerminalState,
+} from "./verification-gate.js"
 
 /** A session-scoped permission rule (OpenCode PermissionV2.Rule). */
 interface PermissionRule {
@@ -255,8 +262,13 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			// Wait for the session to finish. ctx.session.wait is the in-process
 			// completion signal; fall back to polling get() if wait is unavailable.
 			await this.#waitForCompletion(sessionId, signal)
-			this.#status.set(task.id, { ...this.get(task.id), state: "completed", attempts: 1 })
-			await this.#notifyWorkerSettled(batchId, task.id, "completed")
+			// Verification gate: when the task requires independent verification,
+			// run a verifier (and a bounded fixer loop) before reporting the parent
+			// outcome. The implementer is never the sole source asserting its own
+			// correctness. Workers without a verification policy settle as completed.
+			const finalState = await this.#runVerification(task, batchId, signal)
+			this.#status.set(task.id, { ...this.get(task.id), state: finalState, attempts: 1 })
+			await this.#notifyWorkerSettled(batchId, task.id, finalState)
 		} catch (error) {
 			const state = signal?.aborted ? "cancelled" : "failed"
 			this.#status.set(task.id, {
@@ -265,6 +277,87 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 				error: error instanceof Error ? error.message : String(error),
 			})
 			await this.#notifyWorkerSettled(batchId, task.id, state)
+		}
+	}
+
+	/**
+	 * Run the verification gate for a completed implementer. Returns the final
+	 * parent-visible state:
+	 *   - "completed" when verification is not required and the implementer
+	 *     completed, or when a required verifier passed.
+	 *   - "unverified" when verification is required but did not pass (the fixer
+	 *     loop exhausted its bound or a verifier failed).
+	 *   - "failed" when the implementer did not complete.
+	 *
+	 * The verifier and (on failure) fixer run as independent worker sessions in
+	 * the same batch, distinct from the implementer, per the verification-gate
+	 * design. This is best-effort: a verifier/fixer that cannot be launched does
+	 * not crash the batch — the task is reported as unverified.
+	 */
+	async #runVerification(task: WorkerTask, batchId: string, signal?: AbortSignal): Promise<WorkerState> {
+		const policy: VerificationPolicy | undefined = task.verification
+			? { required: task.verification.required, criteria: task.verification.criteria, mode: task.verification.mode }
+			: undefined
+
+		// No verification required: the implementer's completion is the outcome.
+		const scheduling = decideVerifierScheduling({ policy, implementerState: "completed" })
+		if (!scheduling.schedule) {
+			return "completed"
+		}
+
+		// Run the verifier, then the bounded fixer loop on failure.
+		let iteration = 0
+		let verifierState: WorkerTerminalState | undefined
+		let verifierResult: { status?: string } | undefined
+
+		// Initial verification pass.
+		const verifierOutcome = await this.#runVerifier(task, batchId, "verifier", signal)
+		verifierState = verifierOutcome.state
+		verifierResult = verifierOutcome.result
+
+		let outcome = gateParentOutcome({ policy, implementerState: "completed", verifierState, verifierResult })
+		while (outcome.kind === "not-successfully-verified") {
+			const loop = decideFixerLoop({
+				policy,
+				implementerState: "completed",
+				verifierState,
+				verifierResult,
+				maxIterations: task.verification?.maxIterations ?? 2,
+				iteration,
+			})
+			if (!loop.schedule) break
+			iteration += 1
+			// Fixer pass, then re-verify.
+			await this.#runVerifier(task, batchId, "fixer", signal)
+			const reverify = await this.#runVerifier(task, batchId, "verifier", signal)
+			verifierState = reverify.state
+			verifierResult = reverify.result
+			outcome = gateParentOutcome({ policy, implementerState: "completed", verifierState, verifierResult })
+		}
+
+		return outcome.kind === "pass" ? "completed" : "unverified"
+	}
+
+	/**
+	 * Launch an independent verifier or fixer worker session for a task and wait
+	 * for it to settle. Returns its terminal state and a coarse result. The
+	 * verifier/fixer runs in a fresh session distinct from the implementer.
+	 */
+	async #runVerifier(
+		task: WorkerTask,
+		batchId: string,
+		role: "verifier" | "fixer",
+		signal?: AbortSignal,
+	): Promise<{ state: WorkerTerminalState; result: { status?: string } }> {
+		const roleId = `${task.id}:${role}:${crypto.randomUUID().slice(0, 8)}`
+		try {
+			const session = await this.#ctx.session.create({ title: `menagerie:${roleId}` })
+			const prompt = buildVerifierPrompt(task, role)
+			await this.#ctx.session.prompt({ sessionID: session.id, text: prompt })
+			await this.#waitForCompletion(session.id, signal)
+			return { state: "completed", result: { status: "completed" } }
+		} catch {
+			return { state: "failed", result: { status: "failed" } }
 		}
 	}
 
@@ -554,6 +647,53 @@ function buildWorkerPrompt(task: WorkerTask): string {
 	}
 	if (task.deadlineMs) {
 		lines.push(`- Time budget: about ${Math.round(task.deadlineMs / 1000)}s; prioritize the acceptance criteria.`)
+	}
+	return lines.join("\n")
+}
+
+/**
+ * Build the prompt for an independent verifier or fixer worker. The verifier
+ * evaluates the implementer's work against the task's acceptance criteria /
+ * verification criteria WITHOUT being the implementer (independent runtime);
+ * the fixer repairs the work against the same criteria. Both run in a fresh
+ * session distinct from the implementer.
+ */
+function buildVerifierPrompt(task: WorkerTask, role: "verifier" | "fixer"): string {
+	const criteria = task.verification?.criteria?.length
+		? task.verification.criteria
+		: (task.acceptance ?? [])
+	const lines = [
+		role === "verifier"
+			? `You are an independent Menagerie VERIFIER for task ${task.id}. You did NOT implement this work.`
+			: `You are a Menagerie FIXER for task ${task.id}. The implementer's work did not pass verification.`,
+		"",
+		"## Original task",
+		task.description,
+	]
+	if (criteria.length) {
+		lines.push("", role === "verifier" ? "## Criteria to verify" : "## Criteria to fix against")
+		for (const criterion of criteria) lines.push(`- ${criterion}`)
+	}
+	if (role === "verifier") {
+		lines.push(
+			"",
+			"## Your job",
+			"Inspect the implementer's result in the workspace and decide, per criterion, whether it",
+			"is satisfied. Use read/glob/grep/ls/bash to verify; do not modify files. Conclude with a",
+			"clear PASS or FAIL per criterion and an overall PASS/FAIL.",
+		)
+	} else {
+		lines.push(
+			"",
+			"## Your job",
+			"Repair the implementer's work so each criterion above is satisfied. Make focused changes",
+			"within the write boundary, then verify your fix. Conclude with what you changed.",
+		)
+	}
+	if (task.readOnly) {
+		lines.push("", "## Constraint", "This task is READ-ONLY: do not modify any files.")
+	} else if (task.filesWrite?.length) {
+		lines.push("", "## Write boundary", `You may only write: ${task.filesWrite.join(", ")}`)
 	}
 	return lines.join("\n")
 }

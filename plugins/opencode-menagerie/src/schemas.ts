@@ -40,6 +40,18 @@ export const TaskContract = Schema.Struct({
 	priority: Schema.Number.pipe(Schema.optional, Schema.annotate({ description: "Higher runs first" })),
 	route: RouteId.pipe(Schema.optional, Schema.annotate({ description: "Preferred OmniRoute route" })),
 	readOnly: Schema.Boolean.pipe(Schema.optional, Schema.annotate({ description: "Read-only worker (no writes)" })),
+	verification: Schema.Struct({
+		required: Schema.Boolean.annotate({ description: "Require an independent verifier before PASS" }),
+		criteria: Schema.Array(Schema.String).pipe(
+			Schema.optional,
+			Schema.annotate({ description: "Criteria the verifier must evaluate" }),
+		),
+		mode: Schema.String.pipe(Schema.optional, Schema.annotate({ description: "Verification mode (opaque)" })),
+		maxIterations: Schema.Number.pipe(
+			Schema.optional,
+			Schema.annotate({ description: "Bound on fixer-loop iterations (fixer + re-verify)" }),
+		),
+	}).pipe(Schema.optional, Schema.annotate({ description: "Independent verification request" })),
 })
 export type TaskContract = typeof TaskContract.Type
 

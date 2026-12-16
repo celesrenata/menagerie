@@ -357,6 +357,15 @@ interface ToolEditor {
 }
 
 function toWorkerTask(contract: Record<string, unknown>) {
+	const verification =
+		contract.verification && typeof contract.verification === "object"
+			? (contract.verification as {
+					required?: unknown
+					criteria?: unknown
+					mode?: unknown
+					maxIterations?: unknown
+				})
+			: undefined
 	return {
 		id: String(contract.id ?? ""),
 		description: String(contract.description ?? ""),
@@ -367,6 +376,15 @@ function toWorkerTask(contract: Record<string, unknown>) {
 		priority: typeof contract.priority === "number" ? contract.priority : undefined,
 		route: typeof contract.route === "string" ? contract.route : undefined,
 		readOnly: contract.readOnly === true,
+		verification: verification
+			? {
+					required: verification.required === true,
+					criteria: Array.isArray(verification.criteria) ? (verification.criteria as string[]) : undefined,
+					mode: typeof verification.mode === "string" ? verification.mode : undefined,
+					maxIterations:
+						typeof verification.maxIterations === "number" ? verification.maxIterations : undefined,
+				}
+			: undefined,
 	}
 }
 

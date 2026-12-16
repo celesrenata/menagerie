@@ -189,3 +189,30 @@ describe("write-boundary enforcement on launch", () => {
 		expect(calls.filter((c) => c.method === "update")).toHaveLength(0)
 	})
 })
+
+describe("verification gate integration", () => {
+	it("schedules an independent verifier session for a task requiring verification", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({
+			tasks: [{ id: "t1", description: "x", verification: { required: true, criteria: ["works"] } }],
+		})
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		// The implementer session plus at least one verifier session are created.
+		const creates = calls.filter((c) => c.method === "create")
+		expect(creates.length).toBeGreaterThanOrEqual(2)
+		// The verifier/fixer prompts reference the verification role.
+		const prompts = calls.filter((c) => c.method === "prompt")
+		expect(prompts.some((p) => /VERIFIER|FIXER/i.test(String(p.input.text)))).toBe(true)
+	})
+
+	it("does not spawn a verifier when verification is not required", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		// Only the implementer session is created.
+		const creates = calls.filter((c) => c.method === "create")
+		expect(creates).toHaveLength(1)
+	})
+})
