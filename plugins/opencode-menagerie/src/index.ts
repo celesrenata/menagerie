@@ -487,25 +487,86 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 				})
 			}
 
-			// --- context injection (Phase 6) ------------------------------------
-			// Inject the task contract + open handoff artifacts into the session
-			// context when the host exposes the session hook. The hook is optional
-			// (the embedded host may not expose it), so this is defensive.
-			const session = (ctx as { session?: { hook?: (name: string, cb: (event: unknown) => void) => void } }).session
-			if (session?.hook !== undefined) {
-				session.hook("context", (event: unknown) => {
-					// The context hook event carries the session's messages; Menagerie
-					// injects its task context block when a task contract is bound to
-					// the session (the control plane sets this via metadata). For now
-					// the hook is a no-op placeholder that the control plane can extend
-					// by binding task context to the session before the first prompt.
-					void event
+			// --- context injection + compaction awareness (Phase 6) --------------
+			// Inject task context into the session, and make worker memory survive
+			// context compaction. The hooks are optional (the embedded host may not
+			// expose them), so this is defensive.
+			//
+			// The core insight (mirroring Menagerie's autonomousTaskState design):
+			// structured task state is kept OUT-OF-BAND from the transcript, so when
+			// OpenCode compacts/condenses the conversation, the structured state
+			// (worker memory) is preserved and can be re-injected. We hook:
+			//   - "context": inject the worker-memory block for the session's task
+			//     (when one is bound) into the assembled context.
+			//   - "compaction": record the worker memory into the compaction summary
+			//     so a post-compaction read returns the preserved state.
+			const sessionHook = (ctx as {
+				session?: {
+					hook?: (
+						name: string,
+						cb: (event: {
+							system?: Array<{ type: string; text?: string }>
+							messages?: unknown[]
+							sessionID?: string
+							result?: Record<string, unknown>
+							[key: string]: unknown
+						}) => void | Promise<void>,
+					) => unknown
+				}
+			}).session?.hook
+			if (sessionHook !== undefined) {
+				// context: prepend the worker-memory block when a task is bound to
+				// the session. The control plane binds task context via metadata; here
+				// we inject whatever worker memory exists for the session's task.
+				sessionHook("context", (event) => {
+					const taskId = extractBoundTaskId(event)
+					if (taskId === undefined) return
+					const mem = memory.get(taskId)
+					if (mem === undefined) return
+					const block = renderWorkerMemory(mem)
+					if (Array.isArray(event.system)) {
+						event.system.push({ type: "text", text: block })
+					}
+				})
+				// compaction: fold the worker memory into the compaction summary so
+				// the structured state survives condensation (out-of-band from the
+				// transcript being summarized).
+				sessionHook("compaction", (event) => {
+					const taskId = extractBoundTaskId(event)
+					if (taskId === undefined) return
+					const mem = memory.get(taskId)
+					if (mem === undefined) return
+					const block = renderWorkerMemory(mem)
+					// Append the memory block to the transcript being summarized so
+					// the summary preserves it. We do not set event.result (which
+					// would skip the model call); instead we ensure the structured
+					// state is part of what gets summarized.
+					if (Array.isArray(event.messages)) {
+						event.messages.push({
+							role: "system",
+							content: `Menagerie worker memory (preserve through compaction):\n${block}`,
+						})
+					}
 				})
 			}
 
 			return () => adapter.dispose()
 		},
 	}
+}
+
+/**
+ * Extract the task id bound to a session from a context/compaction hook event.
+ * The control plane binds task context via session metadata; we read it
+ * defensively from the common shapes (metadata.taskId, or a menagerie task id
+ * on the session). Returns undefined when no task is bound.
+ */
+function extractBoundTaskId(event: { sessionID?: string; [key: string]: unknown }): string | undefined {
+	const metadata = event.metadata as { taskId?: unknown } | undefined
+	if (metadata && typeof metadata.taskId === "string") return metadata.taskId
+	const session = event.session as { metadata?: { taskId?: unknown } } | undefined
+	if (session?.metadata && typeof session.metadata.taskId === "string") return session.metadata.taskId
+	return undefined
 }
 
 interface PluginContext {
