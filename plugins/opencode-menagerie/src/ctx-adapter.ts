@@ -71,6 +71,18 @@ interface CtxSession {
 	interrupt(input: { sessionID: string; resume?: boolean }): Promise<unknown>
 	wait(input: { sessionID: string }): Promise<unknown>
 	update(input: { sessionID: string; permissions?: readonly PermissionRule[] }): Promise<unknown>
+	/** Read a session's message context (used to capture the verifier's verdict). */
+	context?(input: { sessionID: string }): Promise<readonly SessionMessageLike[]>
+}
+
+/**
+ * The slice of a session message this adapter reads (for the verifier verdict).
+ * Mirrors the OpenCode SessionMessageAssistant shape: a message with a `type`
+ * and `content` array of parts (text/reasoning/tool).
+ */
+interface SessionMessageLike {
+	readonly type?: string
+	readonly content?: readonly { readonly type?: string; readonly text?: string }[]
 }
 
 /** A provider entry as returned by ctx.provider.list(). */
@@ -652,9 +664,57 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			const prompt = buildVerifierPrompt(task, role)
 			await this.#ctx.session.prompt({ sessionID: session.id, text: prompt })
 			await this.#waitForCompletion(session.id, signal)
+			// Capture the verifier's verdict. The verifier was instructed to conclude
+			// with a structured verdict (CRITERION/VERDICT/EVIDENCE per criterion + an
+			// OVERALL: pass|fail line). Read the session context and parse the final
+			// assistant message so the gate enforces the ACTUAL verdict, not merely
+			// "the verifier session completed". Without this, a verifier that found the
+			// criterion unsatisfied would still be treated as a pass.
+			if (role === "verifier") {
+				const verdict = await this.#readVerifierVerdict(session.id)
+				this.#record("worker.verifier", {
+					taskId: task.id,
+					batchId,
+					detail: `verdict: ${verdict ?? "unparseable"}`,
+				})
+				return {
+					state: verdict === "fail" ? "failed" : "completed",
+					result: { status: verdict === "fail" ? "failed" : "completed" },
+				}
+			}
 			return { state: "completed", result: { status: "completed" } }
 		} catch {
 			return { state: "failed", result: { status: "failed" } }
+		}
+	}
+
+	/**
+	 * Read the verifier session's final assistant message and parse its verdict.
+	 * The verifier is instructed to conclude with an "OVERALL: pass" or
+	 * "OVERALL: fail" line (and per-criterion CRITERION/VERDICT/EVIDENCE lines).
+	 * Returns "pass", "fail", or undefined when the verdict cannot be parsed (in
+	 * which case the caller treats the verifier as inconclusive, not as a pass).
+	 */
+	async #readVerifierVerdict(sessionId: string): Promise<"pass" | "fail" | undefined> {
+		if (!this.#ctx.session.context) return undefined
+		try {
+			const messages = await this.#ctx.session.context({ sessionID: sessionId })
+			// Find the last assistant message and extract its text.
+			const assistant = [...messages].reverse().find((m) => m.type === "assistant")
+			if (!assistant?.content) return undefined
+			const text = assistant.content
+				.filter((part) => part.type === "text" && typeof part.text === "string")
+				.map((part) => part.text as string)
+				.join("\n")
+			// Parse the OVERALL verdict (case-insensitive).
+			const overall = text.match(/OVERALL:\s*(pass|fail)/i)
+			if (overall && overall[1]) return overall[1].toLowerCase() as "pass" | "fail"
+			// Fall back to per-criterion verdicts: any "VERDICT: failed" → fail.
+			if (/VERDICT:\s*failed/i.test(text)) return "fail"
+			if (/VERDICT:\s*passed/i.test(text)) return "pass"
+			return undefined
+		} catch {
+			return undefined
 		}
 	}
 
