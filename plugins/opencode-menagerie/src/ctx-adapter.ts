@@ -51,7 +51,6 @@ import {
 	selectVerificationMethods,
 	verifierMethodInstructions,
 	decideVerification,
-	classifyFailure,
 	repairStrategyFor,
 	type VerificationReport,
 	type TrackedCriterion,
