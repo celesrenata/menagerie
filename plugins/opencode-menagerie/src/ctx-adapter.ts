@@ -32,6 +32,12 @@ import {
 	type VerificationPolicy,
 	type WorkerTerminalState,
 } from "./verification-gate.js"
+import {
+	WorkspaceIsolator,
+	isolatedWriteBoundaryRules,
+	isolationPromptBlock,
+	type WorkerIsolation,
+} from "./workspace-isolation.js"
 
 /** A session-scoped permission rule (OpenCode PermissionV2.Rule). */
 interface PermissionRule {
@@ -86,13 +92,19 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	// (batch/worker/verifier transitions), newest last. Exposed via events().
 	#events: OrchestrationEvent[] = []
 	#eventSeq = 0
+	// Workspace isolation (SYNAPSE §6): per-worker isolated workspaces so
+	// concurrent workers do not contend on the same files. Optional; when
+	// absent, workers rely on write-boundary rules alone.
+	#isolator: WorkspaceIsolator | undefined
+	#isolation = new Map<string, WorkerIsolation>()
 
-	constructor(ctx: CtxLike, capacity?: CapacityProvider) {
+	constructor(ctx: CtxLike, capacity?: CapacityProvider, isolator?: WorkspaceIsolator) {
 		this.#ctx = ctx
 		// Default the capacity provider to one backed by the in-process provider
 		// inventory (ctx.provider.list / ctx.model.list), which needs no
 		// OmniRoute credentials. An explicit provider still wins.
 		this.#capacity = capacity ?? createCtxCapacityProvider(ctx)
+		this.#isolator = isolator
 	}
 
 	async submitBatch(options: SubmitBatchOptions): Promise<BatchSubmission> {
@@ -224,10 +236,23 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		try {
 			const session = await this.#ctx.session.create({ title: `menagerie:${task.id}` })
 			this.#sessions.set(task.id, session.id)
+			// Provision an isolated workspace for this worker (SYNAPSE §6) BEFORE
+			// applying the write boundary, so the boundary can be scoped to the
+			// isolation directory. Best-effort: when isolation is unavailable the
+			// worker falls back to its declared write boundary alone.
+			if (this.#isolator) {
+				try {
+					const isolation = await this.#isolator.provision(task.id)
+					this.#isolation.set(task.id, isolation)
+				} catch {
+					// Isolation is best-effort; fall back to write-boundary rules.
+				}
+			}
 			// Enforce the worker's write boundary as a hard, session-scoped
 			// permission rule set (not just prompt text). OpenCode evaluates
 			// these after the agent's own rules and child sessions inherit them,
-			// so a worker physically cannot write outside its boundary.
+			// so a worker physically cannot write outside its boundary. When
+			// isolation is active, the boundary is scoped to the isolation dir.
 			await this.#applyWriteBoundary(session.id, task)
 			this.#status.set(task.id, {
 				id: task.id,
@@ -270,7 +295,15 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	 * point, so we surface the error in the worker status when it throws.
 	 */
 	async #applyWriteBoundary(sessionId: string, task: WorkerTask): Promise<void> {
-		const rules = buildWriteBoundaryRules(task)
+		// When workspace isolation is active, scope the write boundary to the
+		// worker's isolated directory (SYNAPSE §6) so concurrent workers cannot
+		// contend on the same files at the filesystem level. Otherwise fall back
+		// to the task's own declared boundary.
+		const isolation = this.#isolation.get(task.id)
+		const rules =
+			isolation && isolation.kind !== "none"
+				? isolatedWriteBoundaryRules(isolation, task.filesWrite ?? [])
+				: buildWriteBoundaryRules(task)
 		if (rules.length === 0) return
 		await this.#ctx.session.update({ sessionID: sessionId, permissions: rules })
 	}
@@ -279,7 +312,9 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		try {
 			this.#status.set(task.id, { ...this.get(task.id), state: "executing" })
 			this.#record("worker.executing", { taskId: task.id, batchId })
-			await this.#ctx.session.prompt({ sessionID: sessionId, text: buildWorkerPrompt(task) })
+			// Isolation was provisioned in #launch (before the write boundary); read
+			// it here so the worker prompt can instruct the worker to work inside it.
+			await this.#ctx.session.prompt({ sessionID: sessionId, text: buildWorkerPrompt(task, this.#isolation.get(task.id)) })
 			// Wait for the session to finish. ctx.session.wait is the in-process
 			// completion signal; fall back to polling get() if wait is unavailable.
 			await this.#waitForCompletion(sessionId, signal)
@@ -291,6 +326,8 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			this.#status.set(task.id, { ...this.get(task.id), state: finalState, attempts: 1 })
 			this.#recordWorkerSettled(task.id, batchId, finalState)
 			await this.#notifyWorkerSettled(batchId, task.id, finalState)
+			// Release the worker's isolated workspace (SYNAPSE §6).
+			await this.#releaseIsolation(task.id)
 		} catch (error) {
 			const state = signal?.aborted ? "cancelled" : "failed"
 			const message = error instanceof Error ? error.message : String(error)
@@ -301,6 +338,23 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			})
 			this.#recordWorkerSettled(task.id, batchId, state, message)
 			await this.#notifyWorkerSettled(batchId, task.id, state)
+			// Release the worker's isolated workspace on failure/cancel too.
+			await this.#releaseIsolation(task.id)
+		}
+	}
+
+	/**
+	 * Release a worker's isolated workspace (SYNAPSE §6). Best-effort: cleanup
+	 * failure never fails the worker's result.
+	 */
+	async #releaseIsolation(taskId: string): Promise<void> {
+		if (!this.#isolator) return
+		try {
+			await this.#isolator.release(taskId)
+		} catch {
+			// best-effort
+		} finally {
+			this.#isolation.delete(taskId)
 		}
 	}
 
@@ -684,7 +738,7 @@ function validateTask(task: WorkerTask): string | undefined {
 	return undefined
 }
 
-function buildWorkerPrompt(task: WorkerTask): string {
+function buildWorkerPrompt(task: WorkerTask, isolation?: WorkerIsolation): string {
 	const lines = [
 		`You are a Menagerie worker executing task ${task.id}.`,
 		"",
@@ -700,6 +754,13 @@ function buildWorkerPrompt(task: WorkerTask): string {
 	}
 	if (task.readOnly) {
 		lines.push("", "## Constraint", "This is a READ-ONLY worker. Do not modify any files.")
+	}
+
+	// Workspace isolation (SYNAPSE §6): tell the worker to operate inside its
+	// isolated workspace so concurrent workers do not contend on the same files.
+	const isolationBlock = isolation ? isolationPromptBlock(isolation) : ""
+	if (isolationBlock) {
+		lines.push("", isolationBlock)
 	}
 
 	// Tool parity: orient the worker to the native OpenCode tools it can use and

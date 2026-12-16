@@ -266,3 +266,68 @@ describe("observability event log", () => {
 		expect(events.some((e) => e.kind === "worker.verifier")).toBe(true)
 	})
 })
+
+describe("workspace isolation integration", () => {
+	function fakeIsolator() {
+		const provisioned: string[] = []
+		const released: string[] = []
+		return {
+			provisioned,
+			released,
+			isolator: {
+				provision: async (taskId: string) => {
+					provisioned.push(taskId)
+					return { taskId, directory: `/iso/${taskId}`, kind: "worktree" as const, owned: true }
+				},
+				release: async (taskId: string) => {
+					released.push(taskId)
+					return true
+				},
+				get: () => undefined,
+				hasWorktree: true,
+			} as unknown as ConstructorParameters<typeof CtxRuntimeAdapter>[2],
+		}
+	}
+
+	it("provisions isolation and releases it when the worker settles", async () => {
+		const { ctx, calls } = fakeCtx()
+		const fake = fakeIsolator()
+		const adapter = new CtxRuntimeAdapter(ctx, undefined, fake.isolator)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		expect(fake.provisioned).toContain("t1")
+		expect(fake.released).toContain("t1")
+	})
+
+	it("instructs the worker to work inside its isolation", async () => {
+		const { ctx, calls } = fakeCtx()
+		const fake = fakeIsolator()
+		const adapter = new CtxRuntimeAdapter(ctx, undefined, fake.isolator)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const prompts = calls.filter((c) => c.method === "prompt")
+		expect(prompts.some((p) => /Isolated workspace/i.test(String(p.input.text)))).toBe(true)
+		expect(prompts.some((p) => String(p.input.text).includes("/iso/t1"))).toBe(true)
+	})
+
+	it("scopes write-boundary rules to the isolation directory", async () => {
+		const { ctx, calls } = fakeCtx()
+		const fake = fakeIsolator()
+		const adapter = new CtxRuntimeAdapter(ctx, undefined, fake.isolator)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x", filesWrite: ["src/a.ts"] }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const updates = calls.filter((c) => c.method === "update")
+		const perms = updates.flatMap((u) => (u.input.permissions as Array<{ action: string; resource: string }>) ?? [])
+		// The isolation scopes edits to the isolated dir, not the raw path.
+		expect(perms.some((p) => p.action === "edit" && p.resource === "/iso/t1/**")).toBe(true)
+	})
+
+	it("falls back to write-boundary rules when no isolator is present", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x", filesWrite: ["src/a.ts"] }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const prompts = calls.filter((c) => c.method === "prompt")
+		expect(prompts.every((p) => !/Isolated workspace/i.test(String(p.input.text)))).toBe(true)
+	})
+})
