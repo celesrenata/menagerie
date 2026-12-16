@@ -54,7 +54,11 @@ describe("CtxRuntimeAdapter", () => {
 		expect(result.batchId).toMatch(/^menagerie-/)
 		const creates = calls.filter((c) => c.method === "create")
 		expect(creates).toHaveLength(2)
-		expect(creates.map((c) => c.input.title)).toEqual(["menagerie:t1", "menagerie:t2"])
+		// Adaptive scheduling (SYNAPSE §9) reorders admission by observable
+		// behaviour, so the session-creation order is not the insertion order;
+		// assert that one session per task was created (order-agnostic).
+		const titles = creates.map((c) => c.input.title)
+		expect(titles.sort()).toEqual(["menagerie:t1", "menagerie:t2"])
 	})
 
 	it("rejects malformed contracts before touching the session surface", async () => {

@@ -38,6 +38,7 @@ import {
 	isolationPromptBlock,
 	type WorkerIsolation,
 } from "./workspace-isolation.js"
+import { orderAdmissible, recordOutcome, type AdmissibleTask, type TaskObservation } from "./adaptive-scheduling.js"
 
 /** A session-scoped permission rule (OpenCode PermissionV2.Rule). */
 interface PermissionRule {
@@ -97,6 +98,11 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	// absent, workers rely on write-boundary rules alone.
 	#isolator: WorkspaceIsolator | undefined
 	#isolation = new Map<string, WorkerIsolation>()
+	// Adaptive scheduling (SYNAPSE §9): observed execution behaviour (duration,
+	// failure rate) per task, used to order admission. And the time each task
+	// entered the queue, for queue aging.
+	#observations = new Map<string, TaskObservation>()
+	#queuedAt = new Map<string, number>()
 
 	constructor(ctx: CtxLike, capacity?: CapacityProvider, isolator?: WorkspaceIsolator) {
 		this.#ctx = ctx
@@ -158,6 +164,7 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		this.#record("batch.submitted", { batchId, detail: `${valid.length} task(s)` })
 		for (const task of valid) {
 			this.#status.set(task.id, { id: task.id, state: "queued", route: task.route, attempts: 0 })
+			this.#queuedAt.set(task.id, Date.now())
 			this.#record("worker.queued", { taskId: task.id, batchId })
 			accepted.push({ id: task.id, state: "queued" })
 		}
@@ -223,12 +230,55 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		})
 		if (pending.length === 0) return
 
-		const { admit } = scheduler.admit(pending, running, completed)
+		// Adaptive scheduling (SYNAPSE §9): order the pending tasks by observable
+		// execution behaviour (critical path, queue aging, complexity,
+		// historically-long tasks, declared priority, workflow fairness) BEFORE
+		// the policy scheduler's ceiling/dependency enforcement. The PolicyScheduler
+		// remains the enforcement layer (it decides HOW MANY may run and respects
+		// dependency gates); adaptive scheduling decides WHICH ready tasks go
+		// first. We feed the scheduler the adaptively-ordered pending list.
+		const ordered = this.#orderAdmissively(pending, batchId)
+		const { admit } = scheduler.admit(ordered, running, completed)
 		for (const id of admit) {
 			const task = queue.find((t) => t.id === id)
 			if (!task) continue
+			this.#record("worker.admitted", {
+				taskId: task.id,
+				batchId,
+				detail: `admitted under policy ceiling`,
+			})
 			void this.#launch(task, batchId, signal)
 		}
+	}
+
+	/**
+	 * Order pending tasks for admission using adaptive scheduling (SYNAPSE §9):
+	 * prioritise work that unblocks others (critical path), age out starving
+	 * tasks, surface historically-long/complex tasks early, honour declared
+	 * priority, and apply cross-workflow fairness. Uses observed execution
+	 * behaviour recorded via {@link recordOutcome}. Returns the tasks in
+	 * admission order.
+	 */
+	#orderAdmissively(pending: readonly WorkerTask[], batchId: string): readonly WorkerTask[] {
+		// Build the per-task scheduling attributes from observed state.
+		const tasks: AdmissibleTask[] = pending.map((task) => {
+			const waitedMs = this.#queuedAt.get(task.id) ? Date.now() - (this.#queuedAt.get(task.id) as number) : 0
+			// Critical path: how many other tasks in this batch depend on this one.
+			const unblocks = pending.filter((t) => t.dependsOn?.includes(task.id)).map((t) => t.id)
+			// Complexity proxy: description length + acceptance criteria count.
+			const complexity = task.description.length + (task.acceptance?.length ?? 0) * 20
+			return {
+				id: task.id,
+				workflowId: batchId,
+				waitedMs,
+				complexity,
+				unblocks,
+				priority: task.priority,
+			}
+		})
+		const order = orderAdmissible(tasks, { observations: this.#observations })
+		const byId = new Map(pending.map((t) => [t.id, t]))
+		return order.map((id) => byId.get(id)).filter((t): t is WorkerTask => t !== undefined)
 	}
 
 	/** Create a worker session and run it, draining the queue when it settles. */
@@ -371,6 +421,14 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 							? "worker.unverified"
 							: "worker.queued"
 		this.#record(kind, { taskId, batchId, detail })
+		// Record observed execution behaviour for adaptive scheduling (SYNAPSE §9):
+		// duration since the task was queued, and whether it failed. Feeds
+		// future admission ordering (critical path, flaky-task deprioritisation).
+		const queuedAt = this.#queuedAt.get(taskId)
+		if (queuedAt !== undefined) {
+			const durationMs = Date.now() - queuedAt
+			recordOutcome(this.#observations, taskId, { durationMs, failed: state === "failed" || state === "unverified" })
+		}
 	}
 
 	/**

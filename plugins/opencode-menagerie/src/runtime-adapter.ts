@@ -117,6 +117,7 @@ export interface OrchestrationEvent {
 	readonly kind:
 		| "batch.submitted"
 		| "worker.queued"
+		| "worker.admitted"
 		| "worker.executing"
 		| "worker.completed"
 		| "worker.failed"
