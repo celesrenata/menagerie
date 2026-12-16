@@ -119,6 +119,7 @@ export interface OrchestrationEvent {
 		| "worker.queued"
 		| "worker.admitted"
 		| "worker.executing"
+		| "worker.context"
 		| "worker.completed"
 		| "worker.failed"
 		| "worker.cancelled"

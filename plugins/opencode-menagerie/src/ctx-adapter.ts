@@ -39,6 +39,13 @@ import {
 	type WorkerIsolation,
 } from "./workspace-isolation.js"
 import { orderAdmissible, recordOutcome, type AdmissibleTask, type TaskObservation } from "./adaptive-scheduling.js"
+import {
+	buildEnvelope,
+	renderEnvelope,
+	estimateTokens,
+	type EnvelopeOptions,
+} from "./context-economy.js"
+import type { TaskContract } from "./schemas.js"
 
 /** A session-scoped permission rule (OpenCode PermissionV2.Rule). */
 interface PermissionRule {
@@ -364,7 +371,13 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			this.#record("worker.executing", { taskId: task.id, batchId })
 			// Isolation was provisioned in #launch (before the write boundary); read
 			// it here so the worker prompt can instruct the worker to work inside it.
-			await this.#ctx.session.prompt({ sessionID: sessionId, text: buildWorkerPrompt(task, this.#isolation.get(task.id)) })
+			// Build the worker prompt through the context-economy envelope (SYNAPSE §5):
+			// only the relevant context (objective, constraints, decisions, dependency
+			// artifacts, acceptance criteria, prior findings, write boundary), not the
+			// whole workflow state or sibling transcripts.
+			const prompt = buildWorkerPrompt(task, this.#isolation.get(task.id), this.#envelopeOptions(task))
+			this.#recordContextEnvelope(task.id, batchId, prompt)
+			await this.#ctx.session.prompt({ sessionID: sessionId, text: prompt })
 			// Wait for the session to finish. ctx.session.wait is the in-process
 			// completion signal; fall back to polling get() if wait is unavailable.
 			await this.#waitForCompletion(sessionId, signal)
@@ -684,6 +697,40 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		}
 	}
 
+	/**
+	 * Build the shared context-economy envelope options for a task (SYNAPSE §5):
+	 * the workflow objective, shared constraints/decisions, and repository
+	 * locations. These are shared across workers and referenced (not duplicated)
+	 * into each worker's envelope. Currently derived from the task's own
+	 * contract; a future WorkflowGraph integration will supply the workflow-level
+	 * objective and shared decisions.
+	 */
+	#envelopeOptions(_task: WorkerTask): EnvelopeOptions {
+		return {
+			// objective: supplied by the WorkflowGraph when integrated; omitted here
+			// so the envelope carries only task-relevant context.
+			sharedConstraints: [],
+			sharedDecisions: [],
+			locations: [],
+		}
+	}
+
+	/**
+	 * Record context-construction evidence for a worker (SYNAPSE §5 / CONVERGENCE
+	 * §9): the token estimate of the rendered context envelope, so context
+	 * overhead is observable per benchmarked worker. Distinguishes the estimate
+	 * from measured provider-reported token usage (which is not available in the
+	 * sanitized plugin environment).
+	 */
+	#recordContextEnvelope(taskId: string, batchId: string, prompt: string): void {
+		const estimate = estimateTokens(`worker:${taskId}`, prompt)
+		this.#record("worker.context", {
+			taskId,
+			batchId,
+			detail: `context envelope ~${estimate.tokens} tokens (~${estimate.chars} chars); estimate, not provider-measured`,
+		})
+	}
+
 	async events(query?: {
 		readonly limit?: number
 		readonly taskId?: string
@@ -796,13 +843,44 @@ function validateTask(task: WorkerTask): string | undefined {
 	return undefined
 }
 
-function buildWorkerPrompt(task: WorkerTask, isolation?: WorkerIsolation): string {
+/**
+ * Bridge a WorkerTask to the TaskContract shape that context-economy's
+ * buildEnvelope expects. The two shapes are structurally compatible (both carry
+ * id, description, acceptance, filesWrite, dependsOn, readOnly); this makes the
+ * bridge explicit and total.
+ */
+function workerTaskToContract(task: WorkerTask): TaskContract {
+	return {
+		id: task.id,
+		description: task.description,
+		acceptance: task.acceptance,
+		filesWrite: task.filesWrite,
+		dependsOn: task.dependsOn,
+		deadlineMs: task.deadlineMs,
+		priority: task.priority,
+		route: task.route,
+		readOnly: task.readOnly,
+	} as TaskContract
+}
+
+function buildWorkerPrompt(task: WorkerTask, isolation?: WorkerIsolation, envelopeOptions?: EnvelopeOptions): string {
 	const lines = [
 		`You are a Menagerie worker executing task ${task.id}.`,
 		"",
 		"## Task",
 		task.description,
 	]
+	// Context economy (SYNAPSE §5): build a context envelope carrying only the
+	// relevant context for this task (objective, constraints, decisions, dependency
+	// artifacts, acceptance criteria, prior findings, write boundary) and render it
+	// as a compact block. This replaces ad hoc context duplication with a measured,
+	// deduplicated envelope.
+	const contract = workerTaskToContract(task)
+	const envelope = buildEnvelope(contract, envelopeOptions)
+	const rendered = renderEnvelope(envelope)
+	if (rendered.text) {
+		lines.push("", rendered.text)
+	}
 	if (task.acceptance?.length) {
 		lines.push("", "## Acceptance criteria")
 		for (const criterion of task.acceptance) lines.push(`- ${criterion}`)
