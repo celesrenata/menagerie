@@ -204,5 +204,15 @@ export type GetCapacityOutput = typeof GetCapacityOutput.Type
 /** Output of the menagerie_events audit tool (the inner `output` shape). */
 export const MenagerieEventsOutput = Schema.Struct({
 	count: Schema.Number.annotate({ description: "Number of events returned" }),
+	events: Schema.Array(
+		Schema.Struct({
+			seq: Schema.Number.annotate({ description: "Monotonic sequence number" }),
+			at: Schema.Number.annotate({ description: "When the event occurred (epoch ms)" }),
+			kind: Schema.String.annotate({ description: "The event kind" }),
+			taskId: Schema.String.pipe(Schema.optional, Schema.annotate({ description: "Task id, if task-scoped" })),
+			batchId: Schema.String.pipe(Schema.optional, Schema.annotate({ description: "Batch id, if batch-scoped" })),
+			detail: Schema.String.pipe(Schema.optional, Schema.annotate({ description: "Free-form detail" })),
+		}),
+	).annotate({ description: "The event list (structured, so Code Mode can read it)" }),
 })
 export type MenagerieEventsOutput = typeof MenagerieEventsOutput.Type

@@ -449,7 +449,23 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 												`#${e.seq} ${e.kind}${e.taskId ? ` [${e.taskId}]` : ""}${e.batchId ? ` (${e.batchId})` : ""}${e.detail ? ` — ${e.detail}` : ""}`,
 										)
 										.join("\n")
-						return { output: { count: events.length }, content: `Menagerie events:\n${text}` }
+						// The structured `output` carries the event list so Code Mode (which
+						// only exposes the structured output, discarding `content`) can read
+						// it; `content` carries the same list as human-readable text.
+						return {
+							output: {
+								count: events.length,
+								events: events.map((e) => ({
+									seq: e.seq,
+									at: e.at,
+									kind: e.kind,
+									taskId: e.taskId,
+									batchId: e.batchId,
+									detail: e.detail,
+								})),
+							} satisfies MenagerieEventsOutput,
+							content: `Menagerie events:\n${text}`,
+						}
 					},
 				})
 			})
