@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { CtxRuntimeAdapter } from "../ctx-adapter.js"
+import { CtxRuntimeAdapter, buildWriteBoundaryRules } from "../ctx-adapter.js"
 import type { RuntimeAdapter } from "../runtime-adapter.js"
 
 /** A fake plugin context exposing only the ctx.session surface the adapter uses. */
@@ -28,6 +28,10 @@ function fakeCtx(overrides: Partial<Record<string, unknown>> = {}) {
 		},
 		synthetic: async (input: Record<string, unknown>) => {
 			calls.push({ method: "synthetic", input })
+			return {}
+		},
+		update: async (input: Record<string, unknown>) => {
+			calls.push({ method: "update", input })
 			return {}
 		},
 		...overrides,
@@ -133,5 +137,55 @@ describe("CtxRuntimeAdapter", () => {
 		await adapter.submitBatch({ tasks: [{ id: "t1", description: "do thing" }] })
 		await new Promise((resolve) => setTimeout(resolve, 20))
 		expect(calls.filter((c) => c.method === "synthetic")).toHaveLength(0)
+	})
+})
+
+describe("buildWriteBoundaryRules", () => {
+	it("denies all edit and bash for a readOnly worker", () => {
+		const rules = buildWriteBoundaryRules({ id: "t1", description: "x", readOnly: true })
+		expect(rules).toEqual([
+			{ action: "edit", resource: "*", effect: "deny" },
+			{ action: "bash", resource: "*", effect: "deny" },
+		])
+	})
+
+	it("denies all edits then allows only the declared paths for a filesWrite boundary", () => {
+		const rules = buildWriteBoundaryRules({ id: "t1", description: "x", filesWrite: ["src/a.ts", "lib/"] })
+		// First rule is the catch-all deny.
+		expect(rules[0]).toEqual({ action: "edit", resource: "*", effect: "deny" })
+		// Each declared path gets an exact allow and a beneath-directory allow.
+		expect(rules).toContainEqual({ action: "edit", resource: "src/a.ts", effect: "allow" })
+		expect(rules).toContainEqual({ action: "edit", resource: "src/a.ts/**", effect: "allow" })
+		// A trailing slash is normalized: "lib/" yields "lib" and "lib/**".
+		expect(rules).toContainEqual({ action: "edit", resource: "lib", effect: "allow" })
+		expect(rules).toContainEqual({ action: "edit", resource: "lib/**", effect: "allow" })
+	})
+
+	it("returns no rules when there is no boundary and not readOnly", () => {
+		expect(buildWriteBoundaryRules({ id: "t1", description: "x" })).toEqual([])
+		expect(buildWriteBoundaryRules({ id: "t1", description: "x", filesWrite: [] })).toEqual([])
+	})
+})
+
+describe("write-boundary enforcement on launch", () => {
+	it("applies permission rules to a readOnly worker's session", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x", readOnly: true }] })
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		const updates = calls.filter((c) => c.method === "update")
+		expect(updates.length).toBeGreaterThanOrEqual(1)
+		const perms = updates[0]?.input.permissions as Array<{ action: string; effect: string }>
+		expect(perms).toBeDefined()
+		expect(perms?.some((r) => r.action === "edit" && r.effect === "deny")).toBe(true)
+		expect(perms?.some((r) => r.action === "bash" && r.effect === "deny")).toBe(true)
+	})
+
+	it("does not call update for a worker with no boundary", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		expect(calls.filter((c) => c.method === "update")).toHaveLength(0)
 	})
 })

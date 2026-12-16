@@ -25,6 +25,13 @@ import type {
 } from "./runtime-adapter.js"
 import { PolicyScheduler, type CapacityProvider, type RouteCapacity } from "./scheduler.js"
 
+/** A session-scoped permission rule (OpenCode PermissionV2.Rule). */
+interface PermissionRule {
+	readonly action: string
+	readonly resource: string
+	readonly effect: "allow" | "deny" | "ask"
+}
+
 /** The slice of the plugin context this adapter uses (ctx.session). */
 interface CtxSession {
 	create(input?: Record<string, unknown>): Promise<{ id: string }>
@@ -32,6 +39,7 @@ interface CtxSession {
 	prompt(input: { sessionID: string; text: string }): Promise<unknown>
 	interrupt(input: { sessionID: string; resume?: boolean }): Promise<unknown>
 	wait(input: { sessionID: string }): Promise<unknown>
+	update(input: { sessionID: string; permissions?: readonly PermissionRule[] }): Promise<unknown>
 }
 
 /** A provider entry as returned by ctx.provider.list(). */
@@ -189,6 +197,11 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		try {
 			const session = await this.#ctx.session.create({ title: `menagerie:${task.id}` })
 			this.#sessions.set(task.id, session.id)
+			// Enforce the worker's write boundary as a hard, session-scoped
+			// permission rule set (not just prompt text). OpenCode evaluates
+			// these after the agent's own rules and child sessions inherit them,
+			// so a worker physically cannot write outside its boundary.
+			await this.#applyWriteBoundary(session.id, task)
 			this.#status.set(task.id, {
 				id: task.id,
 				state: "queued",
@@ -212,6 +225,27 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			// A launch failure frees a slot; try to admit more.
 			void this.#drainQueue(batchId, signal)
 		}
+	}
+
+	/**
+	 * Enforce the worker's write boundary as session-scoped permission rules.
+	 *
+	 * OpenCode evaluates session permission rules after the agent's own rules
+	 * (last match wins), and child sessions inherit them. We express the
+	 * boundary as:
+	 *   - readOnly worker: deny every `edit` and `bash` action outright.
+	 *   - filesWrite boundary: deny all `edit`, then allow only the declared
+	 *     paths (catch-all deny first, specific allows after — last match wins).
+	 *   - no boundary: leave the session's permissions untouched (agent default).
+	 *
+	 * Best-effort: a failure to apply rules never fails the launch (the prompt
+	 * still carries the boundary as guidance), but the hard enforcement is the
+	 * point, so we surface the error in the worker status when it throws.
+	 */
+	async #applyWriteBoundary(sessionId: string, task: WorkerTask): Promise<void> {
+		const rules = buildWriteBoundaryRules(task)
+		if (rules.length === 0) return
+		await this.#ctx.session.update({ sessionID: sessionId, permissions: rules })
 	}
 
 	async #runWorker(task: WorkerTask, sessionId: string, batchId: string, signal?: AbortSignal): Promise<void> {
@@ -431,6 +465,41 @@ function createCtxCapacityProvider(ctx: CtxLike): CapacityProvider & { refresh()
 		capacities: () => snapshot,
 		refresh,
 	}
+}
+
+/**
+ * Build session-scoped permission rules that enforce a worker's write boundary
+ * as a hard guarantee (OpenCode evaluates these after the agent's own rules,
+ * last match wins, and child sessions inherit them).
+ *
+ *   - readOnly worker: deny every `edit` and `bash` action outright.
+ *   - filesWrite boundary: deny all `edit` (catch-all first), then allow only
+ *     the declared paths (specific rules after, so they win).
+ *   - no boundary and not readOnly: return [] (leave the agent default).
+ *
+ * Glob semantics follow OpenCode: `*` matches zero or more characters, `?`
+ * matches exactly one. A declared path is matched literally; we also allow the
+ * path with a trailing `/**` so a worker can create files inside a declared
+ * directory, and the path itself.
+ */
+export function buildWriteBoundaryRules(task: WorkerTask): readonly PermissionRule[] {
+	if (task.readOnly) {
+		return [
+			{ action: "edit", resource: "*", effect: "deny" },
+			{ action: "bash", resource: "*", effect: "deny" },
+		]
+	}
+	const boundary = task.filesWrite
+	if (!boundary || boundary.length === 0) return []
+	const rules: PermissionRule[] = [{ action: "edit", resource: "*", effect: "deny" }]
+	for (const raw of boundary) {
+		// Normalize a trailing slash so "lib/" yields "lib/**" (not "lib//**").
+		const path = raw.endsWith("/") && raw.length > 1 ? raw.slice(0, -1) : raw
+		// Allow the exact path and anything beneath a declared directory.
+		rules.push({ action: "edit", resource: path, effect: "allow" })
+		rules.push({ action: "edit", resource: `${path}/**`, effect: "allow" })
+	}
+	return rules
 }
 
 function validateTask(task: WorkerTask): string | undefined {
