@@ -26,6 +26,10 @@ function fakeCtx(overrides: Partial<Record<string, unknown>> = {}) {
 			calls.push({ method: "wait", input })
 			return {}
 		},
+		synthetic: async (input: Record<string, unknown>) => {
+			calls.push({ method: "synthetic", input })
+			return {}
+		},
 		...overrides,
 	}
 	return { ctx: { session } as unknown as ConstructorParameters<typeof CtxRuntimeAdapter>[0], calls }
@@ -102,5 +106,32 @@ describe("CtxRuntimeAdapter", () => {
 		expect(typeof adapter.resume).toBe("function")
 		expect(typeof adapter.capacity).toBe("function")
 		expect(typeof adapter.dispose).toBe("function")
+	})
+
+	it("posts an in-chat notification into the notify session when a worker settles", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({
+			tasks: [{ id: "t1", description: "do thing" }],
+			notifySession: "ses_parent",
+		})
+		// Let the worker run and settle.
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		const synthetics = calls.filter((c) => c.method === "synthetic")
+		expect(synthetics.length).toBeGreaterThanOrEqual(1)
+		// The notification targets the initiating session.
+		expect(synthetics.some((c) => c.input.sessionID === "ses_parent")).toBe(true)
+		// It is queued (never interrupts) and does not resume the agent.
+		const note = synthetics.find((c) => c.input.sessionID === "ses_parent")
+		expect(note?.input.delivery).toBe("queue")
+		expect(note?.input.resume).toBe(false)
+	})
+
+	it("does not notify when no notify session is supplied", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "do thing" }] })
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		expect(calls.filter((c) => c.method === "synthetic")).toHaveLength(0)
 	})
 })

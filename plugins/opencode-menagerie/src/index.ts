@@ -140,11 +140,15 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 						"and optional route. Returns a batch id for status queries.",
 					input: ParallelTasksInput as never,
 					output: ParallelTasksOutput as never,
-					execute: async (input: ParallelTasksInput, _context: ToolContext) => {
+					execute: async (input: ParallelTasksInput, context: ToolContext) => {
 						const submission = await adapter.submitBatch({
 							tasks: input.tasks.map(toWorkerTask),
 							maxConcurrent: input.maxConcurrent,
 							mode: input.mode,
+							// Surface worker/batch status in-chat: the adapter posts a
+							// synthetic notification into the initiating session as
+							// workers settle (delivery:queue, so it never interrupts).
+							notifySession: context.sessionID,
 						})
 						return {
 							output: {
@@ -165,8 +169,13 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 						"The worker continues independently and its result is delivered when complete.",
 					input: BackgroundTasksInput as never,
 					output: BackgroundTasksOutput as never,
-					execute: async (input: BackgroundTasksInput, _context: ToolContext) => {
-						const submission = await adapter.submitBatch({ tasks: [toWorkerTask(input.contract)] })
+					execute: async (input: BackgroundTasksInput, context: ToolContext) => {
+						const submission = await adapter.submitBatch({
+							tasks: [toWorkerTask(input.contract)],
+							// Surface worker status in-chat via a synthetic notification
+							// into the initiating session when the worker settles.
+							notifySession: context.sessionID,
+						})
 						const accepted = submission.accepted[0]
 						return {
 							output: {

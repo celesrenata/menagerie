@@ -62,6 +62,9 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	// scheduler that decides admission (concurrency ceiling + dependency order).
 	#queues = new Map<string, readonly WorkerTask[]>()
 	#schedulers = new Map<string, PolicyScheduler>()
+	// Per-batch notify session: the session that initiated the batch, used to
+	// post in-chat status notifications as workers settle.
+	#notifySessions = new Map<string, string>()
 	#capacity: CapacityProvider | undefined
 
 	constructor(ctx: CtxLike, capacity?: CapacityProvider) {
@@ -102,6 +105,9 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		})
 		this.#schedulers.set(batchId, scheduler)
 		this.#queues.set(batchId, valid)
+		if (options.notifySession) {
+			this.#notifySessions.set(batchId, options.notifySession)
+		}
 
 		// Mark every valid task queued up front so status reflects the whole batch.
 		for (const task of valid) {
@@ -113,6 +119,31 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		// Kick off the first admitted wave; the rest drain as workers complete.
 		void this.#drainQueue(batchId, options.signal)
 		return { batchId, accepted, rejected }
+	}
+
+	/**
+	 * Post an in-chat status notification into the session that initiated a
+	 * batch, when one was supplied. Uses ctx.session.synthetic with
+	 * delivery:"queue" (delivered after the agent's current work, so it never
+	 * interrupts) and resume:false (added to the inbox without starting a new
+	 * agent run). Best-effort: a failure to notify never fails the batch.
+	 */
+	async #notify(batchId: string, text: string, description: string): Promise<void> {
+		const sessionID = this.#notifySessions.get(batchId)
+		if (!sessionID) return
+		const synthetic = (this.#ctx.session as { synthetic?: (input: Record<string, unknown>) => Promise<unknown> }).synthetic
+		if (typeof synthetic !== "function") return
+		try {
+			await synthetic({
+				sessionID,
+				text,
+				description,
+				delivery: "queue",
+				resume: false,
+			})
+		} catch {
+			// Notification is best-effort; never fail the batch over it.
+		}
 	}
 
 	/**
@@ -191,6 +222,7 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			// completion signal; fall back to polling get() if wait is unavailable.
 			await this.#waitForCompletion(sessionId, signal)
 			this.#status.set(task.id, { ...this.get(task.id), state: "completed", attempts: 1 })
+			await this.#notifyWorkerSettled(batchId, task.id, "completed")
 		} catch (error) {
 			const state = signal?.aborted ? "cancelled" : "failed"
 			this.#status.set(task.id, {
@@ -198,7 +230,36 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 				state,
 				error: error instanceof Error ? error.message : String(error),
 			})
+			await this.#notifyWorkerSettled(batchId, task.id, state)
 		}
+	}
+
+	/**
+	 * Post an in-chat notification when a worker settles, and a batch summary
+	 * once every worker in the batch has settled. Best-effort; never throws.
+	 */
+	async #notifyWorkerSettled(batchId: string, taskId: string, state: WorkerState): Promise<void> {
+		await this.#notify(
+			batchId,
+			`[menagerie] worker "${taskId}" ${state}.`,
+			`Menagerie: ${taskId} ${state}`,
+		)
+		// Batch summary: fire once when all workers in the batch have settled.
+		const batch = this.#batches.get(batchId)
+		if (!batch) return
+		const allSettled = [...batch].every((id) => {
+			const status = this.#status.get(id)
+			return status !== undefined && isSettled(status.state)
+		})
+		if (!allSettled) return
+		const states = [...batch].map((id) => this.#status.get(id)?.state ?? "unknown")
+		const completed = states.filter((s) => s === "completed").length
+		const failed = states.filter((s) => s === "failed" || s === "cancelled").length
+		await this.#notify(
+			batchId,
+			`[menagerie] batch ${batchId} finished: ${completed} completed, ${failed} failed/cancelled, ${states.length} total.`,
+			`Menagerie: batch ${batchId} finished`,
+		)
 	}
 
 	get(taskId: string): WorkerStatus {

@@ -74,6 +74,12 @@ export interface SubmitBatchOptions {
 	/** Parallelism mode selecting the scheduler's concurrency ceilings. */
 	readonly mode?: import("./scheduler.js").ParallelismMode
 	readonly signal?: AbortSignal
+	/**
+	 * The session that initiated the batch. When provided, the adapter posts a
+	 * synthetic notification into it as workers settle (in-chat status
+	 * surfacing), so the user sees completions without polling.
+	 */
+	readonly notifySession?: string
 }
 
 /** The runtime adapter contract. */
