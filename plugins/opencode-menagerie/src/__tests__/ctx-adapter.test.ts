@@ -39,6 +39,28 @@ function fakeCtx(overrides: Partial<Record<string, unknown>> = {}) {
 	return { ctx: { session } as unknown as ConstructorParameters<typeof CtxRuntimeAdapter>[0], calls }
 }
 
+/** A fake workspace isolator for testing isolation provisioning/release. */
+function fakeIsolator() {
+	const provisioned: string[] = []
+	const released: string[] = []
+	return {
+		provisioned,
+		released,
+		isolator: {
+			provision: async (taskId: string) => {
+				provisioned.push(taskId)
+				return { taskId, directory: `/iso/${taskId}`, kind: "worktree" as const, owned: true }
+			},
+			release: async (taskId: string) => {
+				released.push(taskId)
+				return true
+			},
+			get: () => undefined,
+			hasWorktree: true,
+		} as unknown as ConstructorParameters<typeof CtxRuntimeAdapter>[2],
+	}
+}
+
 describe("CtxRuntimeAdapter", () => {
 	it("submits a batch, creating one session per valid task via ctx.session", async () => {
 		const { ctx, calls } = fakeCtx()
@@ -272,27 +294,6 @@ describe("observability event log", () => {
 })
 
 describe("workspace isolation integration", () => {
-	function fakeIsolator() {
-		const provisioned: string[] = []
-		const released: string[] = []
-		return {
-			provisioned,
-			released,
-			isolator: {
-				provision: async (taskId: string) => {
-					provisioned.push(taskId)
-					return { taskId, directory: `/iso/${taskId}`, kind: "worktree" as const, owned: true }
-				},
-				release: async (taskId: string) => {
-					released.push(taskId)
-					return true
-				},
-				get: () => undefined,
-				hasWorktree: true,
-			} as unknown as ConstructorParameters<typeof CtxRuntimeAdapter>[2],
-		}
-	}
-
 	it("provisions isolation and releases it when the worker settles", async () => {
 		const { ctx } = fakeCtx()
 		const fake = fakeIsolator()
@@ -333,5 +334,77 @@ describe("workspace isolation integration", () => {
 		await new Promise((resolve) => setTimeout(resolve, 30))
 		const prompts = calls.filter((c) => c.method === "prompt")
 		expect(prompts.every((p) => !/Isolated workspace/i.test(String(p.input.text)))).toBe(true)
+	})
+})
+
+describe("SYNAPSE module integration", () => {
+	it("creates an authoritative workflow graph on submit", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		const events = await adapter.events()
+		// The workflow graph is created as the authoritative state (SYNAPSE §1/§3).
+		expect(events.some((e) => e.kind === "batch.graph")).toBe(true)
+	})
+
+	it("records adaptive-scheduling admission order (SYNAPSE §9)", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({
+			tasks: [
+				{ id: "a", description: "short" },
+				{ id: "b", description: "a much longer task description that ranks higher" },
+			],
+		})
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const events = await adapter.events()
+		const admitted = events.filter((e) => e.kind === "worker.admitted")
+		expect(admitted.length).toBeGreaterThanOrEqual(1)
+		// The admission detail records the adaptive order position.
+		expect(admitted.some((e) => /adaptive order/i.test(e.detail ?? ""))).toBe(true)
+	})
+
+	it("records context-economy token estimates (SYNAPSE §5)", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "do thing" }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const events = await adapter.events()
+		const context = events.find((e) => e.kind === "worker.context")
+		expect(context).toBeDefined()
+		expect(/tokens/i.test(context?.detail ?? "")).toBe(true)
+	})
+
+	it("builds the worker prompt through the context envelope (SYNAPSE §5)", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "do thing", acceptance: ["criterion one"] }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const prompts = calls.filter((c) => c.method === "prompt")
+		// The context envelope renders a "## Context for task" section.
+		expect(prompts.some((p) => /## Context for task t1/i.test(String(p.input.text)))).toBe(true)
+	})
+
+	it("records verification methods for a verified task (SYNAPSE §7)", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({
+			tasks: [{ id: "t1", description: "x", verification: { required: true, criteria: ["works"] } }],
+		})
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const events = await adapter.events()
+		const verifier = events.find((e) => e.kind === "worker.verifier" && /methods:/i.test(e.detail ?? ""))
+		expect(verifier).toBeDefined()
+	})
+
+	it("records workspace isolation participation (SYNAPSE §6)", async () => {
+		const { ctx } = fakeCtx()
+		const fake = fakeIsolator()
+		const adapter = new CtxRuntimeAdapter(ctx, undefined, fake.isolator)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })
+		await new Promise((resolve) => setTimeout(resolve, 30))
+		const events = await adapter.events()
+		expect(events.some((e) => e.kind === "worker.isolated")).toBe(true)
 	})
 })
