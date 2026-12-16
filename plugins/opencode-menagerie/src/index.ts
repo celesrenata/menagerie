@@ -39,6 +39,7 @@ import {
 	type HandoffArtifact,
 	type HandoffPersistence,
 } from "./handoff.js"
+import { MemoryStore, renderWorkerMemory, type WorkerMemory, type MemoryPersistence } from "./worker-memory.js"
 import { createRpcBridge, type RpcBridgeMethods, type RpcBridgeTarget } from "./rpc-bridge.js"
 
 export interface MenageriePluginOptions {
@@ -118,6 +119,11 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 	// setup has resolved the adapter with ctx), so no call can observe an
 	// unresolved adapter.
 	const handoffs = new HandoffStore()
+	// Worker memory: structured per-task state (objective, decisions, work, files
+	// touched, blockers, evidence, next actions) kept out-of-band from the
+	// transcript so a successor worker/verifier/fixer can resume. Durable via
+	// ctx.storage when available (METAMORPHOSIS Phase 3).
+	const memory = new MemoryStore()
 	const rpcBridge: RpcBridgeMethods = createRpcBridge({
 		get adapter(): RuntimeAdapter {
 			return resolveAdapter(setupCtx)
@@ -145,6 +151,8 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 			if (storage) {
 				handoffs.setPersistence(createStoragePersistence(storage))
 				await handoffs.hydrate().catch(() => {})
+				memory.setPersistence(createMemoryPersistence(storage))
+				await memory.hydrate().catch(() => {})
 			}
 			// --- parallel_tasks -------------------------------------------------
 			await ctx.tool.transform((tools: ToolEditor) => {
@@ -341,6 +349,62 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 						}
 					},
 				})
+
+				// --- worker_memory (METAMORPHOSIS Phase 3) ----------------------
+				// Structured per-task worker memory (objective, decisions, work,
+				// files touched, blockers, evidence, next actions) kept out-of-band
+				// from the transcript, so a successor worker/verifier/fixer can
+				// resume without re-deriving context. Durable via ctx.storage.
+				tools.add({
+					name: "worker_memory",
+					description:
+						"Read or update the structured memory for a task: objective, constraints, " +
+						"decisions, assumptions, active/completed work, files touched, blockers, " +
+						"open questions, evidence, and next actions. Use it to record progress a " +
+						"successor worker can resume from, or to read prior context before continuing.",
+					input: {
+						type: "object",
+						properties: {
+							taskId: { type: "string", description: "The task this memory belongs to" },
+							objective: { type: "string", description: "The task objective" },
+							decisions: { type: "array", items: { type: "string" }, description: "Key decisions" },
+							activeWork: { type: "array", items: { type: "string" }, description: "Work in progress" },
+							completedWork: { type: "array", items: { type: "string" }, description: "Completed work" },
+							filesTouched: { type: "array", items: { type: "string" }, description: "Files touched" },
+							blockers: { type: "array", items: { type: "string" }, description: "Current blockers" },
+							nextActions: { type: "array", items: { type: "string" }, description: "Next actions" },
+							read: { type: "boolean", description: "When true, only read (do not update)" },
+						},
+						required: ["taskId"],
+					} as never,
+					execute: async (input: Record<string, unknown>) => {
+						const taskId = String(input.taskId ?? "")
+						if (input.read === true) {
+							const existing = memory.get(taskId)
+							const content = existing
+								? renderWorkerMemory(existing)
+								: `No worker memory recorded for task ${taskId} yet.`
+							return { output: { taskId, found: existing !== undefined }, content }
+						}
+						const patch: Record<string, unknown> = {}
+						for (const key of [
+							"objective",
+							"decisions",
+							"activeWork",
+							"completedWork",
+							"filesTouched",
+							"blockers",
+							"nextActions",
+						]) {
+							if (input[key] !== undefined) patch[key] = input[key]
+						}
+						const updated = memory.update(taskId, patch)
+						return {
+							output: { taskId, updatedAt: updated.updatedAt },
+							content: renderWorkerMemory(updated),
+						}
+					},
+				})
 			})
 
 			// --- context injection (Phase 6) ------------------------------------
@@ -405,6 +469,31 @@ function createStoragePersistence(storage: PluginStorage): HandoffPersistence {
 		},
 		async save(artifacts: readonly HandoffArtifact[]): Promise<void> {
 			await storage.set({ key: HANDOFF_STORAGE_KEY, value: artifacts })
+		},
+	}
+}
+
+/** Storage key under which the worker-memory snapshot is persisted. */
+const MEMORY_STORAGE_KEY = "menagerie/worker-memory"
+
+/**
+ * Build a {@link MemoryPersistence} backend backed by ctx.storage, so worker
+ * memory survives across worker sessions and plugin reloads. The whole
+ * snapshot is stored under a single key; a missing/corrupt value hydrates to
+ * empty.
+ */
+function createMemoryPersistence(storage: PluginStorage): MemoryPersistence {
+	return {
+		async load(): Promise<readonly WorkerMemory[]> {
+			try {
+				const value = await storage.get({ key: MEMORY_STORAGE_KEY })
+				return Array.isArray(value) ? (value as WorkerMemory[]) : []
+			} catch {
+				return []
+			}
+		},
+		async save(memories: readonly WorkerMemory[]): Promise<void> {
+			await storage.set({ key: MEMORY_STORAGE_KEY, value: memories })
 		},
 	}
 }
