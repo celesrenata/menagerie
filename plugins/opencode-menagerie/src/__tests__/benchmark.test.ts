@@ -7,8 +7,6 @@ import {
 	configs,
 	type BenchmarkRun,
 	type RunOutcome,
-	type BenchmarkConfig,
-	type TaskCategory,
 } from "../benchmark.js"
 
 const outcome = (over: Partial<RunOutcome> = {}): RunOutcome => ({
