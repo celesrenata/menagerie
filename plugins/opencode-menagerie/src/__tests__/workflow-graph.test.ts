@@ -141,12 +141,13 @@ describe("WorkflowGraph persistence", () => {
 
 	it("createGraphPersistence reads/writes via a storage stub", async () => {
 		const store = new Map<string, unknown>()
+		// The deployed OpenCode ctx.storage uses a POSITIONAL signature.
 		const storage = {
-			get: async ({ key }: { key: string }) => store.get(key),
-			set: async ({ key, value }: { key: string; value?: unknown }) => {
+			get: async (key: string) => store.get(key),
+			set: async (key: string, value?: unknown) => {
 				store.set(key, value)
 			},
-			remove: async ({ key }: { key: string }) => {
+			remove: async (key: string) => {
 				store.delete(key)
 			},
 		}

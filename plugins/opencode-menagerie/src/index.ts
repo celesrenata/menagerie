@@ -599,12 +599,19 @@ interface CommandEditorLike {
 	}) => void
 }
 
-/** The slice of ctx.storage the handoff persistence backend uses. */
+/** The slice of ctx.storage the handoff persistence backend uses.
+ *
+ *  The deployed OpenCode (v2.3.0) exposes `ctx.storage` with a POSITIONAL
+ *  signature: `get(key)`, `set(key, value)`, `remove(key)`, `scan(options)` —
+ *  NOT the object shape `{ key, value }`. Passing an object instead leaves the
+ *  value argument undefined and the write fails (the value column is bound as
+ *  null). Verified live against the deployed binary.
+ */
 interface PluginStorage {
-	get(input: { key: string }): Promise<unknown>
-	set(input: { key: string; value?: unknown }): Promise<unknown>
-	scan(input: { prefix?: string; limit?: number }): Promise<{ data?: readonly string[]; next?: string }>
-	remove(input: { key: string }): Promise<unknown>
+	get(key: string): Promise<unknown>
+	set(key: string, value?: unknown): Promise<unknown>
+	scan(options?: { prefix?: string; limit?: number }): Promise<{ entries?: readonly unknown[]; next?: string } | readonly unknown[]>
+	remove(key: string): Promise<unknown>
 }
 
 /** Storage key under which the handoff snapshot is persisted. */
@@ -620,14 +627,14 @@ function createStoragePersistence(storage: PluginStorage): HandoffPersistence {
 	return {
 		async load(): Promise<readonly HandoffArtifact[]> {
 			try {
-				const value = await storage.get({ key: HANDOFF_STORAGE_KEY })
+				const value = await storage.get(HANDOFF_STORAGE_KEY)
 				return Array.isArray(value) ? (value as HandoffArtifact[]) : []
 			} catch {
 				return []
 			}
 		},
 		async save(artifacts: readonly HandoffArtifact[]): Promise<void> {
-			await storage.set({ key: HANDOFF_STORAGE_KEY, value: artifacts })
+			await storage.set(HANDOFF_STORAGE_KEY, artifacts)
 		},
 	}
 }
@@ -645,14 +652,14 @@ function createMemoryPersistence(storage: PluginStorage): MemoryPersistence {
 	return {
 		async load(): Promise<readonly WorkerMemory[]> {
 			try {
-				const value = await storage.get({ key: MEMORY_STORAGE_KEY })
+				const value = await storage.get(MEMORY_STORAGE_KEY)
 				return Array.isArray(value) ? (value as WorkerMemory[]) : []
 			} catch {
 				return []
 			}
 		},
 		async save(memories: readonly WorkerMemory[]): Promise<void> {
-			await storage.set({ key: MEMORY_STORAGE_KEY, value: memories })
+			await storage.set(MEMORY_STORAGE_KEY, memories)
 		},
 	}
 }

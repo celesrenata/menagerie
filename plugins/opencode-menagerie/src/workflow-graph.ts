@@ -520,12 +520,18 @@ export class WorkflowGraph {
 /**
  * Build a {@link GraphPersistence} backend backed by ctx.storage, so workflow
  * graphs survive across sessions and plugin reloads (§5 durable execution).
+ *
+ * The deployed OpenCode (v2.3.0) exposes `ctx.storage` with a POSITIONAL
+ * signature: `get(key)`, `set(key, value)`, `remove(key)` — NOT the object
+ * shape `{ key, value }`. Passing an object instead leaves the value argument
+ * undefined and the write fails (the value column is bound as null). Verified
+ * live against the deployed binary.
  */
 export function createGraphPersistence(
 	storage: {
-		get(input: { key: string }): Promise<unknown>
-		set(input: { key: string; value?: unknown }): Promise<unknown>
-		remove(input: { key: string }): Promise<unknown>
+		get(key: string): Promise<unknown>
+		set(key: string, value?: unknown): Promise<unknown>
+		remove(key: string): Promise<unknown>
 	},
 	keyPrefix = "menagerie/workflow",
 ): GraphPersistence {
@@ -533,17 +539,17 @@ export function createGraphPersistence(
 	return {
 		async load(graphId): Promise<PersistedGraph | undefined> {
 			try {
-				const value = await storage.get({ key: key(graphId) })
+				const value = await storage.get(key(graphId))
 				return value && typeof value === "object" ? (value as PersistedGraph) : undefined
 			} catch {
 				return undefined
 			}
 		},
 		async save(graph): Promise<void> {
-			await storage.set({ key: key(graph.id), value: graph })
+			await storage.set(key(graph.id), graph)
 		},
 		async remove(graphId): Promise<void> {
-			await storage.remove({ key: key(graphId) })
+			await storage.remove(key(graphId))
 		},
 	}
 }
