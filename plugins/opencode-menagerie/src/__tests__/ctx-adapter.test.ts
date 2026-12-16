@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest"
+import { CtxRuntimeAdapter } from "../ctx-adapter.js"
+import type { RuntimeAdapter } from "../runtime-adapter.js"
+
+/** A fake plugin context exposing only the ctx.session surface the adapter uses. */
+function fakeCtx(overrides: Partial<Record<string, unknown>> = {}) {
+	const calls: Array<{ method: string; input: Record<string, unknown> }> = []
+	const session = {
+		create: async (input: Record<string, unknown>) => {
+			calls.push({ method: "create", input })
+			return { id: `ses_${calls.filter((c) => c.method === "create").length}` }
+		},
+		get: async (input: { sessionID: string }) => {
+			calls.push({ method: "get", input })
+			return { id: input.sessionID, time: { completed: Date.now() } }
+		},
+		prompt: async (input: { sessionID: string; text: string }) => {
+			calls.push({ method: "prompt", input })
+			return {}
+		},
+		interrupt: async (input: { sessionID: string }) => {
+			calls.push({ method: "interrupt", input })
+			return {}
+		},
+		wait: async (input: { sessionID: string }) => {
+			calls.push({ method: "wait", input })
+			return {}
+		},
+		...overrides,
+	}
+	return { ctx: { session } as unknown as ConstructorParameters<typeof CtxRuntimeAdapter>[0], calls }
+}
+
+describe("CtxRuntimeAdapter", () => {
+	it("submits a batch, creating one session per valid task via ctx.session", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		const result = await adapter.submitBatch({
+			tasks: [
+				{ id: "t1", description: "do thing" },
+				{ id: "t2", description: "do other thing", readOnly: true },
+			],
+		})
+		expect(result.accepted).toHaveLength(2)
+		expect(result.rejected).toHaveLength(0)
+		expect(result.batchId).toMatch(/^menagerie-/)
+		const creates = calls.filter((c) => c.method === "create")
+		expect(creates).toHaveLength(2)
+		expect(creates.map((c) => c.input.title)).toEqual(["menagerie:t1", "menagerie:t2"])
+	})
+
+	it("rejects malformed contracts before touching the session surface", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		const result = await adapter.submitBatch({
+			tasks: [{ id: "", description: "no id" } as never],
+		})
+		expect(result.accepted).toHaveLength(0)
+		expect(result.rejected).toHaveLength(1)
+		expect(calls.filter((c) => c.method === "create")).toHaveLength(0)
+	})
+
+	it("runs the worker prompt through ctx.session.prompt", async () => {
+		const { ctx, calls } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "reply pong" }] })
+		// Let the background worker run.
+		await new Promise((resolve) => setTimeout(resolve, 10))
+		const prompts = calls.filter((c) => c.method === "prompt")
+		expect(prompts.length).toBeGreaterThanOrEqual(1)
+		expect(String(prompts[0]?.input.text)).toContain("Menagerie worker executing task t1")
+	})
+
+	it("reports status from the in-memory map", async () => {
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "do thing" }] })
+		const statuses = await adapter.status({ taskId: "t1" })
+		expect(statuses).toHaveLength(1)
+		expect(statuses[0]?.id).toBe("t1")
+	})
+
+	it("interrupts sessions on cancel", async () => {
+		// A ctx whose wait never resolves, so the worker stays "executing" and is
+		// still cancellable when cancel() runs.
+		const { ctx, calls } = fakeCtx({ wait: () => new Promise(() => {}) })
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({ tasks: [{ id: "t1", description: "do thing" }] })
+		// Let the worker reach "executing" (prompt fired, wait pending).
+		await new Promise((resolve) => setTimeout(resolve, 10))
+		const result = await adapter.cancel({ taskId: "t1" })
+		expect(result.cancelled).toContain("t1")
+		expect(calls.some((c) => c.method === "interrupt")).toBe(true)
+	})
+
+	it("implements the RuntimeAdapter contract", () => {
+		const { ctx } = fakeCtx()
+		const adapter: RuntimeAdapter = new CtxRuntimeAdapter(ctx)
+		expect(typeof adapter.submitBatch).toBe("function")
+		expect(typeof adapter.status).toBe("function")
+		expect(typeof adapter.cancel).toBe("function")
+		expect(typeof adapter.resume).toBe("function")
+		expect(typeof adapter.capacity).toBe("function")
+		expect(typeof adapter.dispose).toBe("function")
+	})
+})

@@ -31,8 +31,9 @@ import {
 } from "./schemas.js"
 import type { RuntimeAdapter } from "./runtime-adapter.js"
 import { HttpRuntimeAdapter } from "./http-adapter.js"
+import { CtxRuntimeAdapter } from "./ctx-adapter.js"
 import { HandoffStore, renderHandoffMarkdown, type CreateHandoffInput } from "./handoff.js"
-import { createRpcBridge, type RpcBridgeMethods } from "./rpc-bridge.js"
+import { createRpcBridge, type RpcBridgeMethods, type RpcBridgeTarget } from "./rpc-bridge.js"
 
 export interface MenageriePluginOptions {
 	/** Base URL of an `opencode serve` instance (HTTP transport). */
@@ -77,28 +78,58 @@ interface HandoffRecordOutput {
 
 /** Build the Menagerie plugin definition. */
 export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
-	// The server plugin entry uses the HTTP transport only. The embedded
-	// transport (@opencode/sdk) runs in Menagerie's own process and is injected
-	// via `options.adapter`; importing it here would pull @opencode/plugin into
-	// the server's plugin node_modules, which the OpenCode host forbids.
-	const adapter: RuntimeAdapter =
-		options.adapter ??
-		new HttpRuntimeAdapter({
-			serverUrl: options.serverUrl,
-			password: options.password,
-		})
+	// The server plugin entry runs worker sessions through the plugin context's
+	// in-process ctx.session client (the plugin context is "essentially an
+	// OpenCode server client"). This needs no HTTP listener and, critically, no
+	// Basic-auth password: OpenCode sanitizes the plugin's process.env, so
+	// OPENCODE_PASSWORD is not readable there, but the in-process ctx.session
+	// client is already authenticated. (The HTTP adapter would POST /api/session
+	// with Basic auth, which fails in the sanitized plugin environment.) An
+	// explicit options.adapter (e.g. the embedded @opencode/sdk transport for
+	// headless Menagerie) still wins.
+	let adapter: RuntimeAdapter | undefined = options.adapter
+
+	const resolveAdapter = (ctx?: PluginContext): RuntimeAdapter => {
+		if (adapter) return adapter
+		if (ctx) {
+			adapter = new CtxRuntimeAdapter(ctx as unknown as ConstructorParameters<typeof CtxRuntimeAdapter>[0])
+		} else {
+			// No ctx available (e.g. rpc used before setup): fall back to HTTP with
+			// whatever the environment provides, preserving prior behaviour.
+			adapter = new HttpRuntimeAdapter({
+				serverUrl: options.serverUrl ?? process.env.OPENCODE_SERVER_URL,
+				password: options.password ?? process.env.OPENCODE_PASSWORD,
+			})
+		}
+		return adapter
+	}
 
 	// Phase 6 (ADR §9.6): handoff artifacts + RPC bridge. The handoff store is
 	// in-memory here; the control plane persists artifacts durably. The RPC
-	// bridge exposes the orchestration surface to the OpenCode host.
+	// bridge exposes the orchestration surface to the OpenCode host. The adapter
+	// is resolved lazily via a getter: the bridge reads `target.adapter` only
+	// when its methods are invoked (after setup has resolved the adapter with
+	// ctx), so no call can observe an unresolved adapter.
 	const handoffs = new HandoffStore()
-	const rpcBridge: RpcBridgeMethods = createRpcBridge({ adapter, handoffs })
+	const rpcBridge: RpcBridgeMethods = createRpcBridge({
+		get adapter(): RuntimeAdapter {
+			return resolveAdapter(setupCtx)
+		},
+		handoffs,
+	} as RpcBridgeTarget)
+	// Captured in setup() so the lazily-resolved adapter (and the rpc getter)
+	// can build the in-process ctx adapter once ctx is available.
+	let setupCtx: PluginContext | undefined
 
 	return {
 		id: "menagerie",
 		/** The RPC bridge, exposed for host wiring and testing. */
 		rpc: rpcBridge,
 		async setup(ctx: PluginContext) {
+			// Resolve the in-process ctx adapter now that ctx is available, and
+			// capture a non-nullable reference for the tool closures below.
+			setupCtx = ctx
+			const adapter = resolveAdapter(ctx)
 			// --- parallel_tasks -------------------------------------------------
 			await ctx.tool.transform((tools: ToolEditor) => {
 				tools.add({
