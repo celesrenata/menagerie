@@ -290,7 +290,7 @@ describe("workspace isolation integration", () => {
 	}
 
 	it("provisions isolation and releases it when the worker settles", async () => {
-		const { ctx, calls } = fakeCtx()
+		const { ctx } = fakeCtx()
 		const fake = fakeIsolator()
 		const adapter = new CtxRuntimeAdapter(ctx, undefined, fake.isolator)
 		await adapter.submitBatch({ tasks: [{ id: "t1", description: "x" }] })

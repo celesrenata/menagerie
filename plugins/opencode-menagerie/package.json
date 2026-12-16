@@ -16,7 +16,7 @@
   "scripts": {
     "lint": "eslint src --ext=ts --max-warnings=0",
     "check-types": "tsc --noEmit",
-    "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --target=es2022 --external:@opencode/plugin --external:@opencode/sdk --outfile=dist/index.js",
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --target=es2022 --external:@opencode/plugin --external:@opencode/sdk --external:node:fs --external:node:fs/promises --external:node:path --external:node:crypto --external:node:os --outfile=dist/index.js",
     "test": "vitest run",
     "clean": "rimraf .turbo dist"
   },

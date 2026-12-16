@@ -143,7 +143,6 @@ export class WorkflowGraph {
 	#updatedAt: number
 	#now: () => number
 	#persistence: GraphPersistence | undefined
-	#dirty = false
 
 	constructor(options: WorkflowGraphOptions) {
 		this.id = options.id
@@ -493,12 +492,10 @@ export class WorkflowGraph {
 	}
 
 	#markDirty(): void {
-		this.#dirty = true
 		this.#updatedAt = this.#now()
 		// Best-effort async persist; never throws into the caller.
 		if (this.#persistence) {
 			void this.#persistence.save(this.toPersisted()).catch(() => {})
-			this.#dirty = false
 		}
 	}
 
