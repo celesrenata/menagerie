@@ -407,6 +407,50 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 				})
 			})
 
+			// --- native commands (METAMORPHOSIS Phase 4) ------------------------
+			// Register Menagerie orchestration commands via ctx.command.transform.
+			// Commands are user-invokable (/name) and complement the tool surface:
+			// they give the user first-class, discoverable entry points for the
+			// orchestration actions that are otherwise only tools. NOTE: in the
+			// deployed OpenCode build, command.add persists (verified), while
+			// agent.add / skill.add do not (documented limitation), so commands are
+			// the reliable native-integration surface here.
+			const ctxAny = ctx as unknown as {
+				command?: { transform?: (fn: (editor: CommandEditorLike) => void) => Promise<void> }
+				session?: { prompt?: (input: Record<string, unknown>) => Promise<unknown> }
+			}
+			const commandCtx = ctxAny.command
+			const sessionCtx = ctxAny.session
+			if (commandCtx?.transform && sessionCtx?.prompt) {
+				await commandCtx.transform((editor) => {
+					editor.add({
+						name: "menagerie-status",
+						description: "Show Menagerie worker/batch status for the current session",
+						execute: async ({ sessionID }) => {
+							const statuses = await adapter.status({})
+							const relevant = statuses.filter((s) => s.state !== "queued")
+							const text =
+								relevant.length === 0
+									? "No Menagerie workers are active."
+									: relevant.map((s) => `- ${s.id}: ${s.state}${s.error ? ` (${s.error})` : ""}`).join("\n")
+							await sessionCtx.prompt?.({ sessionID, text: `Menagerie status:\n${text}` })
+						},
+					})
+					editor.add({
+						name: "menagerie-capacity",
+						description: "Show Menagerie route capacity (provider inventory)",
+						execute: async ({ sessionID }) => {
+							const capacities = await adapter.capacity()
+							const text =
+								capacities.length === 0
+									? "No route capacity information available."
+									: capacities.map((c) => `- ${c.route}: ${c.available}/${c.total} (${c.capability})`).join("\n")
+							await sessionCtx.prompt?.({ sessionID, text: `Menagerie capacity:\n${text}` })
+						},
+					})
+				})
+			}
+
 			// --- context injection (Phase 6) ------------------------------------
 			// Inject the task contract + open handoff artifacts into the session
 			// context when the host exposes the session hook. The hook is optional
@@ -438,6 +482,15 @@ interface PluginContext {
 interface ToolEditor {
 	add: (tool: Record<string, unknown>) => void
 	[key: string]: unknown
+}
+
+/** The slice of the command transform editor the plugin uses. */
+interface CommandEditorLike {
+	add: (definition: {
+		name: string
+		description?: string
+		execute: (input: { sessionID: string; prompt?: unknown; delivery?: unknown }) => Promise<void>
+	}) => void
 }
 
 /** The slice of ctx.storage the handoff persistence backend uses. */
