@@ -4,6 +4,7 @@ import {
 	normalizeParallelismMode,
 	resolveParallelismPolicy,
 	topoOrder,
+	detectWriteCollisions,
 	PARALLELISM_MODES,
 	DEFAULT_PARALLELISM_MODE,
 	type WorkerTask,
@@ -152,5 +153,54 @@ describe("PolicyScheduler.admit", () => {
 		const tasks = [task("n1")]
 		const { admit } = scheduler.admit(tasks, running, new Set())
 		expect(admit).toHaveLength(0)
+	})
+})
+
+describe("detectWriteCollisions", () => {
+	const wtask = (id: string, filesWrite?: string[]): WorkerTask => ({
+		id,
+		description: `do ${id}`,
+		filesWrite,
+	})
+
+	it("reports no collisions for disjoint boundaries", () => {
+		const tasks = [wtask("a", ["src/a.ts"]), wtask("b", ["src/b.ts"]), wtask("c", ["lib/c.ts"])]
+		expect(detectWriteCollisions(tasks)).toHaveLength(0)
+	})
+
+	it("detects an exact overlap between two tasks", () => {
+		const tasks = [wtask("a", ["src/shared.ts"]), wtask("b", ["src/shared.ts"])]
+		const collisions = detectWriteCollisions(tasks)
+		expect(collisions).toHaveLength(1)
+		expect(collisions[0]).toMatchObject({ a: "a", b: "b", path: "src/shared.ts" })
+	})
+
+	it("detects a directory-prefix overlap", () => {
+		const tasks = [wtask("a", ["src/"]), wtask("b", ["src/deep/file.ts"])]
+		const collisions = detectWriteCollisions(tasks)
+		expect(collisions.length).toBeGreaterThanOrEqual(1)
+	})
+
+	it("detects a wildcard overlap", () => {
+		const tasks = [wtask("a", ["*"]), wtask("b", ["src/any.ts"])]
+		expect(detectWriteCollisions(tasks)).toHaveLength(1)
+	})
+
+	it("ignores tasks with no write boundary", () => {
+		const tasks = [wtask("a"), wtask("b", ["src/a.ts"]), wtask("c")]
+		expect(detectWriteCollisions(tasks)).toHaveLength(0)
+	})
+
+	it("normalizes trailing slashes so lib/ and lib overlap", () => {
+		const tasks = [wtask("a", ["lib/"]), wtask("b", ["lib"])]
+		expect(detectWriteCollisions(tasks)).toHaveLength(1)
+	})
+
+	it("reports multiple colliding pairs in deterministic order", () => {
+		const tasks = [wtask("a", ["src/x.ts"]), wtask("b", ["src/x.ts"]), wtask("c", ["src/x.ts"])]
+		const collisions = detectWriteCollisions(tasks)
+		// a-b, a-c, b-c
+		expect(collisions).toHaveLength(3)
+		expect(collisions.map((c) => `${c.a}-${c.b}`)).toEqual(["a-b", "a-c", "b-c"])
 	})
 })

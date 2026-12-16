@@ -252,3 +252,76 @@ export class PolicyScheduler {
 		return { admit, throttled: false }
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Write-boundary collision detection
+// ---------------------------------------------------------------------------
+
+/**
+ * A collision between two tasks' declared write boundaries.
+ */
+export interface WriteCollision {
+	/** The two task ids whose write boundaries overlap. */
+	readonly a: string
+	readonly b: string
+	/** The overlapping path (or the shared prefix that caused the overlap). */
+	readonly path: string
+}
+
+/**
+ * Normalize a declared write path for overlap comparison: strip a trailing
+ * slash, and treat a path with no slash as a bare name (exact match only).
+ */
+function normalizeWritePath(path: string): string {
+	return path.endsWith("/") && path.length > 1 ? path.slice(0, -1) : path
+}
+
+/**
+ * Whether two normalized write paths overlap. OpenCode permission globs use
+ * `*`/`?`; for partitioning we treat two paths as overlapping when one is a
+ * prefix of the other at a path-segment boundary, or when either is the
+ * wildcard `*` (which covers everything).
+ */
+function pathsOverlap(a: string, b: string): boolean {
+	if (a === "*" || b === "*") return true
+	if (a === b) return true
+	// a is a directory prefix of b (a/... under b's tree) or vice versa.
+	return b.startsWith(`${a}/`) || a.startsWith(`${b}/`)
+}
+
+/**
+ * Detect overlapping write boundaries between a set of tasks. Two tasks collide
+ * when their declared `filesWrite` paths overlap (one is a path-segment prefix
+ * of the other, or either is the wildcard `*`). Tasks with no `filesWrite`
+ * boundary are unconstrained and never collide (they rely on the agent default
+ * or a readOnly deny).
+ *
+ * This is a pure, deterministic pre-flight check the orchestrator can use to
+ * warn about (or reject) parallel workers that would target the same files —
+ * complementing the per-session write-boundary permission rules, which prevent
+ * a worker from writing outside ITS OWN boundary but cannot see across tasks.
+ *
+ * Returns one entry per colliding pair, in deterministic order (by task index,
+ * then path). An empty array means the batch's write boundaries are disjoint.
+ */
+export function detectWriteCollisions(tasks: readonly WorkerTask[]): readonly WriteCollision[] {
+	const collisions: WriteCollision[] = []
+	for (let i = 0; i < tasks.length; i++) {
+		const a = tasks[i] as WorkerTask
+		const aPaths = (a.filesWrite ?? []).map(normalizeWritePath)
+		if (aPaths.length === 0) continue
+		for (let j = i + 1; j < tasks.length; j++) {
+			const b = tasks[j] as WorkerTask
+			const bPaths = (b.filesWrite ?? []).map(normalizeWritePath)
+			if (bPaths.length === 0) continue
+			for (const ap of aPaths) {
+				for (const bp of bPaths) {
+					if (pathsOverlap(ap, bp)) {
+						collisions.push({ a: a.id, b: b.id, path: ap === bp ? ap : ap.startsWith(`${bp}/`) ? ap : bp })
+					}
+				}
+			}
+		}
+	}
+	return collisions
+}

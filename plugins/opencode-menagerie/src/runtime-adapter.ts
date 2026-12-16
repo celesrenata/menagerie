@@ -79,6 +79,12 @@ export interface BatchSubmission {
 	readonly batchId: string
 	readonly accepted: ReadonlyArray<{ readonly id: string; readonly state: WorkerState }>
 	readonly rejected: ReadonlyArray<{ readonly id: string; readonly reason: string }>
+	/**
+	 * Non-fatal advisories about the batch (e.g. parallel workers whose declared
+	 * write boundaries overlap). Accepted tasks still run; the caller can surface
+	 * these to the user. Empty when the batch is clean.
+	 */
+	readonly warnings?: ReadonlyArray<string>
 }
 
 /** Options for submitting a batch. */

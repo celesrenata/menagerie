@@ -150,13 +150,17 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 							// workers settle (delivery:queue, so it never interrupts).
 							notifySession: context.sessionID,
 						})
+						const warningText =
+							submission.warnings && submission.warnings.length > 0
+								? `\n\nWarnings:\n${submission.warnings.map((w) => `- ${w}`).join("\n")}`
+								: ""
 						return {
 							output: {
 								batchId: submission.batchId,
 								accepted: submission.accepted,
 								rejected: submission.rejected,
 							} satisfies ParallelTasksOutput,
-							content: `Batch ${submission.batchId}: ${submission.accepted.length} accepted, ${submission.rejected.length} rejected.`,
+							content: `Batch ${submission.batchId}: ${submission.accepted.length} accepted, ${submission.rejected.length} rejected.${warningText}`,
 						}
 					},
 				})

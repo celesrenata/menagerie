@@ -23,7 +23,7 @@ import type {
 	WorkerStatus,
 	WorkerTask,
 } from "./runtime-adapter.js"
-import { PolicyScheduler, type CapacityProvider, type RouteCapacity } from "./scheduler.js"
+import { PolicyScheduler, detectWriteCollisions, type CapacityProvider, type RouteCapacity } from "./scheduler.js"
 import {
 	decideVerifierScheduling,
 	gateParentOutcome,
@@ -110,6 +110,19 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			return { batchId, accepted, rejected }
 		}
 
+		// Pre-flight write-boundary collision check: warn (non-fatal) when parallel
+		// workers declare overlapping filesWrite paths. The per-session permission
+		// rules keep each worker inside ITS OWN boundary, but they cannot see across
+		// tasks, so this catches two workers targeting the same files up front.
+		const warnings: string[] = []
+		const collisions = detectWriteCollisions(valid)
+		for (const c of collisions) {
+			warnings.push(
+				`workers "${c.a}" and "${c.b}" have overlapping write boundaries at "${c.path}"; ` +
+					`they may contend on the same files`,
+			)
+		}
+
 		// Build a scheduler for this batch from the requested mode / concurrency
 		// cap, then admit tasks under the policy ceiling + dependency order. The
 		// rest stay queued and are admitted as workers settle (#drainQueue).
@@ -133,7 +146,7 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 
 		// Kick off the first admitted wave; the rest drain as workers complete.
 		void this.#drainQueue(batchId, options.signal)
-		return { batchId, accepted, rejected }
+		return { batchId, accepted, rejected, warnings }
 	}
 
 	/**
