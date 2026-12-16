@@ -405,6 +405,42 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 						}
 					},
 				})
+
+				// --- menagerie_events (METAMORPHOSIS Phase 6) --------------------
+				// Expose the orchestration lifecycle event log so the user (or a
+				// worker) can audit what the orchestrator did: batch submission,
+				// worker state transitions, verifier/fixer runs, and batch
+				// completion. Bounded ring buffer; observability only.
+				tools.add({
+					name: "menagerie_events",
+					description:
+						"Audit the Menagerie orchestration lifecycle: batch submission, worker state " +
+						"transitions, verifier/fixer runs, and batch completion. Filter by task or limit " +
+						"to the most recent events.",
+					input: {
+						type: "object",
+						properties: {
+							taskId: { type: "string", description: "Only events for this task" },
+							limit: { type: "number", description: "Return only the most recent N events" },
+						},
+					} as never,
+					execute: async (input: Record<string, unknown>) => {
+						const events = await adapter.events({
+							taskId: input.taskId !== undefined ? String(input.taskId) : undefined,
+							limit: input.limit !== undefined ? Number(input.limit) : undefined,
+						})
+						const text =
+							events.length === 0
+								? "No orchestration events recorded yet."
+								: events
+										.map(
+											(e) =>
+												`#${e.seq} ${e.kind}${e.taskId ? ` [${e.taskId}]` : ""}${e.batchId ? ` (${e.batchId})` : ""}${e.detail ? ` — ${e.detail}` : ""}`,
+										)
+										.join("\n")
+						return { output: { count: events.length }, content: `Menagerie events:\n${text}` }
+					},
+				})
 			})
 
 			// --- native commands (METAMORPHOSIS Phase 4) ------------------------
