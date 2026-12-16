@@ -46,6 +46,15 @@ import {
 	type EnvelopeOptions,
 } from "./context-economy.js"
 import type { TaskContract } from "./schemas.js"
+import {
+	selectVerificationMethods,
+	verifierMethodInstructions,
+	decideVerification,
+	classifyFailure,
+	repairStrategyFor,
+	type VerificationReport,
+	type TrackedCriterion,
+} from "./verification-intelligence.js"
 
 /** A session-scoped permission rule (OpenCode PermissionV2.Rule). */
 interface PermissionRule {
@@ -474,6 +483,21 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		let verifierState: WorkerTerminalState | undefined
 		let verifierResult: { status?: string } | undefined
 
+		// Verification intelligence (SYNAPSE §7): record the verification methods
+		// selected for this task so the trace shows which evidence the verifier was
+		// asked to produce (compilation, tests, review, ...). The verifier prompt
+		// carries the per-criterion evidence instructions from these methods.
+		const methods = selectVerificationMethods({
+			description: task.description,
+			acceptance: task.verification?.criteria ?? task.acceptance,
+			verification: task.verification?.mode ? { mode: task.verification.mode } : undefined,
+		})
+		this.#record("worker.verifier", {
+			taskId: task.id,
+			batchId,
+			detail: `methods: ${methods.join(", ")}`,
+		})
+
 		// Initial verification pass.
 		const verifierOutcome = await this.#runVerifier(task, batchId, "verifier", signal)
 		verifierState = verifierOutcome.state
@@ -497,6 +521,34 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			verifierState = reverify.state
 			verifierResult = reverify.result
 			outcome = gateParentOutcome({ policy, implementerState: "completed", verifierState, verifierResult })
+		}
+
+		// Verification intelligence (SYNAPSE §7): when verification did not pass,
+		// build a VerificationReport from the tracked criteria and classify the
+		// failure + choose a repair strategy, recording the decision so the trace
+		// shows WHY the task ended unverified and what repair was indicated. The
+		// criteria here are the task's acceptance/verification criteria; without a
+		// structured verifier verdict we mark them unverified (no fabricated pass).
+		if (outcome.kind !== "pass") {
+			const criteria = (task.verification?.criteria ?? task.acceptance ?? []).map(
+				(text): TrackedCriterion => ({ text, status: "unverified", evidence: [] }),
+			)
+			const report: VerificationReport = { criteria, methodsRun: methods }
+			const decision = decideVerification(report)
+			if (decision.verdict === "fail" && decision.failureClass) {
+				const repair = repairStrategyFor(decision.failureClass)
+				this.#record("worker.unverified", {
+					taskId: task.id,
+					batchId,
+					detail: `failure classified as ${decision.failureClass}; repair strategy: ${repair}`,
+				})
+			} else {
+				this.#record("worker.unverified", {
+					taskId: task.id,
+					batchId,
+					detail: `verification ${decision.verdict}: ${decision.rationale}`,
+				})
+			}
 		}
 
 		return outcome.kind === "pass" ? "completed" : "unverified"
@@ -955,12 +1007,30 @@ function buildVerifierPrompt(task: WorkerTask, role: "verifier" | "fixer"): stri
 		for (const criterion of criteria) lines.push(`- ${criterion}`)
 	}
 	if (role === "verifier") {
+		// Verification intelligence (SYNAPSE §7): select the verification methods
+		// appropriate for this task and instruct the verifier to produce EVIDENCE
+		// per criterion (not assertion). A criterion passes only with supporting
+		// evidence (a test run, build output, diff, or measurement).
+		const methods = selectVerificationMethods({
+			description: task.description,
+			acceptance: criteria,
+			verification: task.verification?.mode ? { mode: task.verification.mode } : undefined,
+		})
+		const methodInstructions = verifierMethodInstructions(methods)
 		lines.push(
 			"",
 			"## Your job",
 			"Inspect the implementer's result in the workspace and decide, per criterion, whether it",
-			"is satisfied. Use read/glob/grep/ls/bash to verify; do not modify files. Conclude with a",
-			"clear PASS or FAIL per criterion and an overall PASS/FAIL.",
+			"is satisfied. Use read/glob/grep/ls/bash to verify; do not modify files.",
+			"",
+			methodInstructions,
+			"",
+			"## Report format",
+			"Conclude with a structured verdict. For EACH criterion output a line:",
+			"  CRITERION: <criterion text>",
+			"  VERDICT: passed | failed | unverified",
+			"  EVIDENCE: <the test run / build output / diff / measurement that supports the verdict, or 'none'>",
+			"Then an overall line: OVERALL: pass | fail",
 		)
 	} else {
 		lines.push(
