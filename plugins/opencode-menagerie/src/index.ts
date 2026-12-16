@@ -41,6 +41,7 @@ import {
 } from "./handoff.js"
 import { MemoryStore, renderWorkerMemory, type WorkerMemory, type MemoryPersistence } from "./worker-memory.js"
 import { createRpcBridge, type RpcBridgeMethods, type RpcBridgeTarget } from "./rpc-bridge.js"
+import { shouldInjectGuidance, guidanceSystemPart } from "./orchestration-guidance.js"
 
 export interface MenageriePluginOptions {
 	/** Base URL of an `opencode serve` instance (HTTP transport). */
@@ -515,18 +516,26 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 				}
 			}).session?.hook
 			if (sessionHook !== undefined) {
-				// context: prepend the worker-memory block when a task is bound to
-				// the session. The control plane binds task context via metadata; here
-				// we inject whatever worker memory exists for the session's task.
+				// context: inject (a) the orchestration guidance for the primary
+				// agent so it can decide to delegate without being asked (SYNAPSE
+				// §2), and (b) the worker-memory block when a task is bound to the
+				// session (so structured state survives into the assembled context).
 				sessionHook("context", (event) => {
+					if (!Array.isArray(event.system)) return
+					// (a) Orchestration guidance for the primary agent only. Worker
+					// sessions already receive a focused task contract; injecting
+					// delegation instructions into them would confuse the worker.
+					const agent = typeof event.agent === "string" ? event.agent : undefined
+					if (shouldInjectGuidance({ agent })) {
+						event.system.push(guidanceSystemPart())
+					}
+					// (b) Worker memory for a bound task.
 					const taskId = extractBoundTaskId(event)
 					if (taskId === undefined) return
 					const mem = memory.get(taskId)
 					if (mem === undefined) return
 					const block = renderWorkerMemory(mem)
-					if (Array.isArray(event.system)) {
-						event.system.push({ type: "text", text: block })
-					}
+					event.system.push({ type: "text", text: block })
 				})
 				// compaction: fold the worker memory into the compaction summary so
 				// the structured state survives condensation (out-of-band from the
