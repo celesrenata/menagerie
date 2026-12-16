@@ -69,7 +69,10 @@ export interface BatchSubmission {
 /** Options for submitting a batch. */
 export interface SubmitBatchOptions {
 	readonly tasks: readonly WorkerTask[]
+	/** Cap on concurrent workers; overrides the mode's ceiling when finite. */
 	readonly maxConcurrent?: number
+	/** Parallelism mode selecting the scheduler's concurrency ceilings. */
+	readonly mode?: import("./scheduler.js").ParallelismMode
 	readonly signal?: AbortSignal
 }
 

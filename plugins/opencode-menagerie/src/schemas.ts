@@ -65,7 +65,15 @@ export const ParallelTasksInput = Schema.Struct({
 	tasks: Schema.Array(TaskContract).pipe(Schema.annotate({ description: "Task contracts to run in parallel" })),
 	maxConcurrent: Schema.Number.pipe(
 		Schema.optional,
-		Schema.annotate({ description: "Cap on concurrent workers (default: scheduler policy)" }),
+		Schema.annotate({ description: "Cap on concurrent workers (overrides the mode's ceiling when finite)" }),
+	),
+	mode: Schema.Literals(["conservative", "balanced", "auto", "aggressive", "max"]).pipe(
+		Schema.optional,
+		Schema.annotate({
+			description:
+				"Parallelism mode selecting the scheduler's concurrency ceilings (default: auto). " +
+				"conservative=3 live/2 runnable, balanced=6/4, auto=12/dynamic, aggressive=10/8, max=12/12.",
+		}),
 	),
 })
 export type ParallelTasksInput = typeof ParallelTasksInput.Type

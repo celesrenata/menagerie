@@ -23,6 +23,7 @@ import type {
 	WorkerStatus,
 	WorkerTask,
 } from "./runtime-adapter.js"
+import { PolicyScheduler, type CapacityProvider } from "./scheduler.js"
 
 /** The slice of the plugin context this adapter uses (ctx.session). */
 interface CtxSession {
@@ -43,9 +44,15 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	#status = new Map<string, WorkerStatus>()
 	#batches = new Map<string, Set<string>>()
 	#prompts = new Map<string, Promise<void>>()
+	// Per-batch scheduler state: the queue of not-yet-admitted tasks and the
+	// scheduler that decides admission (concurrency ceiling + dependency order).
+	#queues = new Map<string, readonly WorkerTask[]>()
+	#schedulers = new Map<string, PolicyScheduler>()
+	#capacity: CapacityProvider | undefined
 
-	constructor(ctx: CtxLike) {
+	constructor(ctx: CtxLike, capacity?: CapacityProvider) {
 		this.#ctx = ctx
+		this.#capacity = capacity
 	}
 
 	async submitBatch(options: SubmitBatchOptions): Promise<BatchSubmission> {
@@ -63,23 +70,100 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		}
 
 		const valid = tasks.filter((task) => !validateTask(task))
+		if (valid.length === 0) {
+			this.#batches.set(batchId, new Set())
+			return { batchId, accepted, rejected }
+		}
+
+		// Build a scheduler for this batch from the requested mode / concurrency
+		// cap, then admit tasks under the policy ceiling + dependency order. The
+		// rest stay queued and are admitted as workers settle (#drainQueue).
+		const scheduler = new PolicyScheduler({
+			mode: options.mode,
+			maxConcurrent: options.maxConcurrent,
+			capacity: this.#capacity,
+		})
+		this.#schedulers.set(batchId, scheduler)
+		this.#queues.set(batchId, valid)
+
+		// Mark every valid task queued up front so status reflects the whole batch.
 		for (const task of valid) {
-			try {
-				const session = await this.#ctx.session.create({ title: `menagerie:${task.id}` })
-				this.#sessions.set(task.id, session.id)
-				this.#status.set(task.id, { id: task.id, state: "queued", route: task.route, attempts: 0, sessionId: session.id })
-				accepted.push({ id: task.id, state: "queued" })
-				// Kick off the prompt without awaiting completion (background execution).
-				const running = this.#runWorker(task, session.id, batchId, options.signal)
-				this.#prompts.set(task.id, running)
-				void running.catch(() => {})
-			} catch (error) {
-				rejected.push({ id: task.id, reason: error instanceof Error ? error.message : String(error) })
+			this.#status.set(task.id, { id: task.id, state: "queued", route: task.route, attempts: 0 })
+			accepted.push({ id: task.id, state: "queued" })
+		}
+		this.#batches.set(batchId, new Set(valid.map((task) => task.id)))
+
+		// Kick off the first admitted wave; the rest drain as workers complete.
+		void this.#drainQueue(batchId, options.signal)
+		return { batchId, accepted, rejected }
+	}
+
+	/**
+	 * Admit queued tasks under the batch scheduler's policy, launching each
+	 * admitted task as a background worker. Re-runs whenever a worker settles so
+	 * queued tasks are admitted as ceiling slots and dependency gates open.
+	 */
+	async #drainQueue(batchId: string, signal?: AbortSignal): Promise<void> {
+		const scheduler = this.#schedulers.get(batchId)
+		const queue = this.#queues.get(batchId)
+		if (!scheduler || !queue) return
+
+		const running = new Set<string>()
+		const completed = new Set<string>()
+		for (const [id, status] of this.#status) {
+			if (status.state === "executing" || status.state === "queued") {
+				// Only count tasks belonging to THIS batch as running.
+				const batch = this.#batches.get(batchId)
+				if (batch?.has(id)) running.add(id)
+			} else if (status.state === "completed") {
+				const batch = this.#batches.get(batchId)
+				if (batch?.has(id)) completed.add(id)
 			}
 		}
 
-		this.#batches.set(batchId, new Set(valid.map((task) => task.id)))
-		return { batchId, accepted, rejected }
+		// Pending = queued tasks not yet executing/completed.
+		const pending = queue.filter((task) => {
+			const status = this.#status.get(task.id)
+			return status && status.state === "queued"
+		})
+		if (pending.length === 0) return
+
+		const { admit } = scheduler.admit(pending, running, completed)
+		for (const id of admit) {
+			const task = queue.find((t) => t.id === id)
+			if (!task) continue
+			void this.#launch(task, batchId, signal)
+		}
+	}
+
+	/** Create a worker session and run it, draining the queue when it settles. */
+	async #launch(task: WorkerTask, batchId: string, signal?: AbortSignal): Promise<void> {
+		try {
+			const session = await this.#ctx.session.create({ title: `menagerie:${task.id}` })
+			this.#sessions.set(task.id, session.id)
+			this.#status.set(task.id, {
+				id: task.id,
+				state: "queued",
+				route: task.route,
+				attempts: 0,
+				sessionId: session.id,
+			})
+			const running = this.#runWorker(task, session.id, batchId, signal)
+			this.#prompts.set(task.id, running)
+			// When this worker settles, admit the next queued tasks.
+			await running.finally(() => {
+				void this.#drainQueue(batchId, signal)
+			})
+		} catch (error) {
+			this.#status.set(task.id, {
+				id: task.id,
+				state: "failed",
+				attempts: 0,
+				error: error instanceof Error ? error.message : String(error),
+			})
+			// A launch failure frees a slot; try to admit more.
+			void this.#drainQueue(batchId, signal)
+		}
 	}
 
 	async #runWorker(task: WorkerTask, sessionId: string, batchId: string, signal?: AbortSignal): Promise<void> {
@@ -189,10 +273,23 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	}
 
 	async capacity(route?: string): Promise<ReadonlyArray<WorkerCapacity>> {
-		// Capacity is owned by the orchestration core (OmniRoute catalog); the
-		// in-process adapter has no provider inventory to report.
-		void route
-		return []
+		// Report real route capacity when a capacity provider is wired (the
+		// deployment supplies one backed by the OpenCode provider inventory);
+		// otherwise report empty rather than inventing numbers.
+		if (!this.#capacity) {
+			void route
+			return []
+		}
+		const capacities = this.#capacity.capacities()
+		return capacities
+			.filter((c) => !route || c.route === route)
+			.map((c) => ({
+				route: c.route,
+				capability: c.capability,
+				available: c.available,
+				total: c.capacity,
+				source: "provider-inventory",
+			}))
 	}
 
 	async dispose(): Promise<void> {
@@ -201,6 +298,8 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		this.#status.clear()
 		this.#sessions.clear()
 		this.#prompts.clear()
+		this.#queues.clear()
+		this.#schedulers.clear()
 	}
 }
 

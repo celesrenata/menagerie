@@ -144,6 +144,7 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 						const submission = await adapter.submitBatch({
 							tasks: input.tasks.map(toWorkerTask),
 							maxConcurrent: input.maxConcurrent,
+							mode: input.mode,
 						})
 						return {
 							output: {
