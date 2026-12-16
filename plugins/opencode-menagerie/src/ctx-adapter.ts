@@ -525,5 +525,35 @@ function buildWorkerPrompt(task: WorkerTask): string {
 	if (task.readOnly) {
 		lines.push("", "## Constraint", "This is a READ-ONLY worker. Do not modify any files.")
 	}
+
+	// Tool parity: orient the worker to the native OpenCode tools it can use and
+	// how to satisfy + prove its acceptance criteria. OpenCode already provides
+	// read/glob/grep/ls/edit/write/patch/bash/webfetch/websearch/skill/subagent/
+	// task/todowrite; we point the worker at them rather than reimplementing.
+	lines.push(
+		"",
+		"## Available tools",
+		"Use OpenCode's native tools: read/glob/grep/ls to inspect, edit/write/patch to modify,",
+		"bash to run commands, webfetch/websearch for the web, skill for packaged instructions,",
+		"and subagent/task to delegate sub-work. Prefer grep/glob over shell for searching.",
+		"",
+		"## Working agreement",
+		"- Inspect before editing: read the relevant files first.",
+		"- Make focused changes; verify with the project's own tests/build when available.",
+	)
+	if (task.acceptance?.length) {
+		lines.push(
+			"- Before finishing, check each acceptance criterion above against your result and",
+			"  state explicitly which are met. An independent verifier may re-check your work.",
+		)
+	}
+	if (task.readOnly) {
+		lines.push("- You are READ-ONLY: do not attempt to write or run mutating commands.")
+	} else if (task.filesWrite?.length) {
+		lines.push(`- Stay within your write boundary: ${task.filesWrite.join(", ")}.`)
+	}
+	if (task.deadlineMs) {
+		lines.push(`- Time budget: about ${Math.round(task.deadlineMs / 1000)}s; prioritize the acceptance criteria.`)
+	}
 	return lines.join("\n")
 }
