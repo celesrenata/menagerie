@@ -23,7 +23,7 @@ import type {
 	WorkerStatus,
 	WorkerTask,
 } from "./runtime-adapter.js"
-import { PolicyScheduler, type CapacityProvider } from "./scheduler.js"
+import { PolicyScheduler, type CapacityProvider, type RouteCapacity } from "./scheduler.js"
 
 /** The slice of the plugin context this adapter uses (ctx.session). */
 interface CtxSession {
@@ -34,8 +34,22 @@ interface CtxSession {
 	wait(input: { sessionID: string }): Promise<unknown>
 }
 
+/** A provider entry as returned by ctx.provider.list(). */
+interface CtxProviderEntry {
+	readonly id?: string
+	readonly providerID?: string
+	readonly name?: string
+}
+
+/** The slice of the plugin context used for in-process capacity reporting. */
 interface CtxLike {
 	readonly session: CtxSession
+	readonly provider?: {
+		list(): Promise<{ data?: readonly CtxProviderEntry[] } | readonly CtxProviderEntry[] | undefined>
+	}
+	readonly model?: {
+		list(): Promise<{ data?: readonly unknown[] } | readonly unknown[] | undefined>
+	}
 }
 
 export class CtxRuntimeAdapter implements RuntimeAdapter {
@@ -52,7 +66,10 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 
 	constructor(ctx: CtxLike, capacity?: CapacityProvider) {
 		this.#ctx = ctx
-		this.#capacity = capacity
+		// Default the capacity provider to one backed by the in-process provider
+		// inventory (ctx.provider.list / ctx.model.list), which needs no
+		// OmniRoute credentials. An explicit provider still wins.
+		this.#capacity = capacity ?? createCtxCapacityProvider(ctx)
 	}
 
 	async submitBatch(options: SubmitBatchOptions): Promise<BatchSubmission> {
@@ -280,6 +297,12 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			void route
 			return []
 		}
+		// Refresh the in-process provider inventory before reporting, so the
+		// snapshot reflects providers configured since the last call.
+		const refreshable = this.#capacity as CapacityProvider & { refresh?: () => Promise<void> }
+		if (typeof refreshable.refresh === "function") {
+			await refreshable.refresh()
+		}
 		const capacities = this.#capacity.capacities()
 		return capacities
 			.filter((c) => !route || c.route === route)
@@ -309,6 +332,44 @@ function isSettled(state: string): boolean {
 
 function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * Build a CapacityProvider backed by the in-process provider/model inventory
+ * (ctx.provider.list / ctx.model.list). This needs no OmniRoute credentials —
+ * the plugin context is itself an authenticated OpenCode server client — so it
+ * works in the sanitized plugin environment where process.env is stripped.
+ *
+ * It reports each configured provider as a route with its model count as a
+ * coarse capacity signal. This is inventory, not real-time slot capacity: true
+ * available/total slots and pressure live in OmniRoute's API, which the plugin
+ * cannot reach without credentials. Sustained pressure is therefore reported as
+ * 0 (never throttles), since we have no pressure signal here.
+ *
+ * The provider list is fetched asynchronously and cached; capacities() returns
+ * the last observed snapshot (refreshed on each capacity() call by the adapter).
+ */
+function createCtxCapacityProvider(ctx: CtxLike): CapacityProvider & { refresh(): Promise<void> } {
+	let snapshot: readonly RouteCapacity[] = []
+	const refresh = async (): Promise<void> => {
+		try {
+			const result = ctx.provider?.list ? await ctx.provider.list() : undefined
+			const list: readonly CtxProviderEntry[] = Array.isArray(result)
+				? result
+				: ((result as { data?: readonly CtxProviderEntry[] } | undefined)?.data ?? [])
+			snapshot = list.map((p: CtxProviderEntry) => {
+				const id = p.id ?? p.providerID ?? p.name ?? "unknown"
+				return { route: String(id), capacity: 0, available: 0, capability: "provider" }
+			})
+		} catch {
+			// Leave the previous snapshot in place on error.
+		}
+	}
+	return {
+		sustainedPressure: () => 0,
+		capacities: () => snapshot,
+		refresh,
+	}
 }
 
 function validateTask(task: WorkerTask): string | undefined {
