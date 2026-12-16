@@ -22,6 +22,7 @@ import {
 	CancelWorkflowOutput,
 	GetCapacityInput,
 	GetCapacityOutput,
+	MenagerieEventsOutput,
 	ParallelTasksInput,
 	ParallelTasksOutput,
 	ResumeWorkflowInput,
@@ -433,6 +434,7 @@ export function defineMenageriePlugin(options: MenageriePluginOptions = {}) {
 							limit: { type: "number", description: "Return only the most recent N events" },
 						},
 					} as never,
+					output: MenagerieEventsOutput as never,
 					execute: async (input: Record<string, unknown>) => {
 						const events = await adapter.events({
 							taskId: input.taskId !== undefined ? String(input.taskId) : undefined,
