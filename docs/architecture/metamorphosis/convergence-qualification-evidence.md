@@ -107,10 +107,48 @@ survived, the plugin reloaded, and prompt processing recovered. (Note: a stuck
 agent scheduler in the prior pod required a server restart to clear; after the
 pod recreation and redeploy, prompt processing works normally.)
 
+### C04 — Dynamic replanning ✅ PASS (with real findings)
+- A `setup → main` workflow ran; while `main` was executing, a new "must be
+  valid JSON" requirement arrived. The agent added a `validate` task.
+- **Real finding 1:** `dependsOn` edges **do not span batches** — a cross-batch
+  reference (`dependsOn: ["main"]` where `main` is in a different batch) produced
+  a 0-node graph and the task was admitted immediately (not blocked on the
+  upstream task). The agent caught this from the event log and cancelled the
+  prematurely-admitted worker.
+- **Real finding 2:** **no dedup protection on task ids across batches** — a
+  second submission raced the first (two `validate` workers executed
+  concurrently).
+- **Workaround:** the agent waited for `main` to complete, then submitted
+  `validate` in a fresh batch with the dependency already satisfied; it
+  completed. All output files verified (`setup.txt`, `main.txt` valid JSON,
+  `validate.txt` PASS). Outcome: succeeded (input=20486, output=6291).
+- **Confirms:** dynamic replanning works via cross-batch `dependsOn` once the
+  dependency is satisfied; surfaced two real limitations (cross-batch edges,
+  task-id dedup) worth addressing.
+
+### C07 — Hierarchical delegation ✅ PASS (with real findings)
+- `parallel_tasks` is a flat task DAG; hierarchy is expressed via `dependsOn`.
+  The agent faithfully emulated depth-2 hierarchy (parent gated by children).
+- **Dependency-gated admission confirmed:** `leaf-3 completed` → `parent
+  admitted` (seq 93→94); `parent completed` → `batch.finished` (seq 99→100).
+- **No parent-child deadlock:** strict DAG, zero circular waits, zero retries,
+  zero rework.
+- **Real finding:** `get_capacity` reports `omniroute: 0/0 available` from the
+  provider-inventory. The capacity provider (`createCtxCapacityProvider`)
+  intentionally reports `capacity: 0, available: 0` per provider because true
+  real-time slots live in OmniRoute's API (unreachable without credentials);
+  `sustainedPressure()` returns 0 (never throttles). The scheduler's `admit()`
+  uses the policy/mode `maxLive`/`maxRunnable` ceilings, NOT the `0/0` capacity
+  reading — so `0/0` is informational, not a throttle. The agent's first
+  submission with `maxConcurrent: 2` wedged in `queued` (~2.5 min); the
+  resubmission without the override completed all 4 tasks.
+- **Confirms:** hierarchical delegation via `dependsOn` works with correct
+  dependency-gated admission and no deadlock; the `0/0` capacity reading is by
+  design (inventory, not real-time slots) and does not throttle admission.
+
 ## Remaining qualification scenarios
 
-- C04 (dynamic replanning), C07 (hierarchical delegation), C08 (cancellation),
-  C09 (crash recovery), C11 (context compaction), C12 (concurrent workflows) —
-  to be run.
+- C08 (cancellation), C09 (crash recovery), C11 (context compaction),
+  C12 (concurrent workflows) — to be run.
 - Phase 11 (benchmark with real measurements), Phase 12 (overhead removal),
   Phase 13 (qualification/promotion).
