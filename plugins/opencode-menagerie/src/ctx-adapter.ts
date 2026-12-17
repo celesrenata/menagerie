@@ -116,6 +116,12 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 	// Per-batch notify session: the session that initiated the batch, used to
 	// post in-chat status notifications as workers settle.
 	#notifySessions = new Map<string, string>()
+	// Batches that have already emitted their terminal `batch.finished` event.
+	// Guards against duplicate emissions: a batch's workers can settle at
+	// different times (and cancellation can settle queued workers directly), so
+	// the "all settled" check may run more than once. `batch.finished` must fire
+	// exactly once per batch.
+	#batchFinished = new Set<string>()
 	#capacity: CapacityProvider | undefined
 	// Observability: a bounded ring buffer of orchestration lifecycle events
 	// (batch/worker/verifier transitions), newest last. Exposed via events().
@@ -460,6 +466,16 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 			// Wait for the session to finish. ctx.session.wait is the in-process
 			// completion signal; fall back to polling get() if wait is unavailable.
 			await this.#waitForCompletion(sessionId, signal)
+			// If cancel_workflow cancelled this task while it was running, respect
+			// that terminal state — do not overwrite it with "completed" below.
+			// (cancel() sets the status to "cancelled" and interrupts the session;
+			// the interrupt may not always abort #waitForCompletion, so re-check.)
+			if (this.get(task.id).state === "cancelled") {
+				this.#recordWorkerSettled(task.id, batchId, "cancelled", "cancelled by cancel_workflow")
+				await this.#notifyWorkerSettled(batchId, task.id, "cancelled")
+				await this.#releaseIsolation(task.id)
+				return
+			}
 			// Verification gate: when the task requires independent verification,
 			// run a verifier (and a bounded fixer loop) before reporting the parent
 			// outcome. The implementer is never the sole source asserting its own
@@ -736,11 +752,16 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		// Batch summary: fire once when all workers in the batch have settled.
 		const batch = this.#batches.get(batchId)
 		if (!batch) return
+		// Guard: `batch.finished` fires exactly once per batch. Workers can settle
+		// at different times, and cancellation can settle queued workers directly,
+		// so the "all settled" check may run more than once; emit only the first.
+		if (this.#batchFinished.has(batchId)) return
 		const allSettled = [...batch].every((id) => {
 			const status = this.#status.get(id)
 			return status !== undefined && isSettled(status.state)
 		})
 		if (!allSettled) return
+		this.#batchFinished.add(batchId)
 		const states = [...batch].map((id) => this.#status.get(id)?.state ?? "unknown")
 		const completed = states.filter((s) => s === "completed").length
 		const failed = states.filter((s) => s === "failed" || s === "cancelled").length
