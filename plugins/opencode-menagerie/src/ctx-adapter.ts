@@ -282,8 +282,13 @@ export class CtxRuntimeAdapter implements RuntimeAdapter {
 		const running = new Set<string>()
 		const completed = new Set<string>()
 		for (const [id, status] of this.#status) {
-			if (status.state === "executing" || status.state === "queued") {
-				// Only count tasks belonging to THIS batch as running.
+			// Only tasks currently EXECUTING count against the live ceiling.
+			// Queued tasks are the candidates in `pending` below — counting them
+			// as "running" would make running.size already >= maxLive for any
+			// batch whose queued count meets the ceiling, blocking admission
+			// entirely (the queue would never drain). Only THIS batch's tasks
+			// count toward the ceiling.
+			if (status.state === "executing") {
 				const batch = this.#batches.get(batchId)
 				if (batch?.has(id)) running.add(id)
 			} else if (status.state === "completed") {

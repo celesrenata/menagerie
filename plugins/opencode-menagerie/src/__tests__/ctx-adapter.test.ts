@@ -407,4 +407,34 @@ describe("SYNAPSE module integration", () => {
 		const events = await adapter.events()
 		expect(events.some((e) => e.kind === "worker.isolated")).toBe(true)
 	})
+
+	it("drains a batch whose task count exceeds the concurrency ceiling", async () => {
+		// Regression: queued tasks were counted as "running" in #drainQueue, so a
+		// batch whose queued count met the ceiling had running.size already >=
+		// maxLive and admitted nothing — the queue never drained. Submit more
+		// tasks than the ceiling and verify every task eventually executes and
+		// completes (the queue drains as slots free).
+		const { ctx } = fakeCtx()
+		const adapter = new CtxRuntimeAdapter(ctx)
+		await adapter.submitBatch({
+			tasks: [
+				{ id: "t1", description: "one" },
+				{ id: "t2", description: "two" },
+				{ id: "t3", description: "three" },
+				{ id: "t4", description: "four" },
+			],
+			maxConcurrent: 2,
+		})
+		// Let the queue drain: as each worker settles, the next is admitted.
+		await new Promise((resolve) => setTimeout(resolve, 60))
+		const events = await adapter.events()
+		const completed = events.filter((e) => e.kind === "worker.completed").map((e) => e.taskId)
+		// Every task must eventually complete, not just the first wave.
+		expect(completed).toContain("t1")
+		expect(completed).toContain("t2")
+		expect(completed).toContain("t3")
+		expect(completed).toContain("t4")
+		const statuses = await adapter.status({})
+		expect(statuses.every((s) => s.state === "completed")).toBe(true)
+	})
 })
