@@ -147,7 +147,7 @@ let
     inherit version src pnpm;
     # fetcherVersion 2 was removed in the 26.11 nixpkgs release; use 4.
     fetcherVersion = 4;
-    hash = "sha256-im8siah4VSmgDj96clng5i1GrI0pwAiGqEUSVfntO0c=";
+    hash = "sha256-uKcpfS7NIjLlQ/s4/kBuKdfPaPBnxx0XiP+JaeZYHw0=";
   };
 
   # ---------------------------------------------------------------------------
