@@ -4,6 +4,7 @@ import * as vscode from "vscode"
 import { TelemetryService } from "@roo-code/telemetry"
 import { ClineProvider } from "../ClineProvider"
 import { ContextProxy } from "../../config/ContextProxy"
+import type { Task } from "../../task/Task"
 import type { HistoryItem } from "@roo-code/types"
 import { providerIdentifiers } from "@roo-code/types/provider-identifiers"
 
@@ -524,10 +525,11 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 			// Initialize task with history item
 			await provider.createTaskWithHistoryItem(historyItem)
 
-			// Verify provider profile was restored via activateProviderProfile (restore-only: don't persist mode config)
+			// Verify provider profile was restored via activateProviderProfile (restore-only: don't persist mode config).
+			// No task is current, so the foreign-restore guard leaves skipCurrentTaskRebuild false.
 			expect(activateProviderProfileSpy).toHaveBeenCalledWith(
 				{ name: "saved-profile" },
-				{ persistModeConfig: false, persistTaskHistory: false },
+				{ persistModeConfig: false, persistTaskHistory: false, skipCurrentTaskRebuild: false },
 			)
 		})
 
@@ -729,6 +731,73 @@ describe("ClineProvider - Sticky Provider Profile", () => {
 			expect(logSpy).toHaveBeenCalledWith(
 				expect.stringContaining("Provider profile 'deleted-profile' from history no longer exists"),
 			)
+		})
+
+		it("does not rebuild the current task's handler when restoring a DIFFERENT task's profile", async () => {
+			// Regression: restoring a history item for a task OTHER than the one
+			// currently running (e.g. a stale webview reattach, a task-board
+			// recovery, or a background worker's profile work) must not re-point
+			// the running task's API handler. activateProviderProfile force-rebuilds
+			// the CURRENT task and restarts its in-flight request on a model change;
+			// that is correct for an explicit user switch but wrong for a foreign
+			// restore. The running task must keep its handler.
+			await provider.resolveWebviewView(mockWebviewView)
+
+			// A DIFFERENT task is currently running (the orchestrator).
+			const runningTask = {
+				taskId: "running-task-id",
+				_taskApiConfigName: "running-profile",
+				setTaskApiConfigName: vi.fn(),
+				emit: vi.fn(),
+				saveClineMessages: vi.fn(),
+				clineMessages: [],
+				apiConversationHistory: [],
+				updateApiConfiguration: vi.fn(),
+				restartRequestForModelSwitch: vi.fn().mockReturnValue(false),
+				getTaskApiConfigName: vi.fn().mockResolvedValue("running-profile"),
+			}
+			// Test double intentionally implements only the Task surface used here.
+			await provider.addClineToStack(runningTask as unknown as Task)
+			await provider.taskHistoryStore.upsert({
+				id: runningTask.taskId,
+				ts: Date.now(),
+				task: "Running task",
+				number: 1,
+				tokensIn: 0,
+				tokensOut: 0,
+				totalCost: 0,
+			})
+
+			const activateProviderProfileSpy = vi
+				.spyOn(provider, "activateProviderProfile")
+				.mockResolvedValue(undefined)
+
+			vi.spyOn(provider.providerSettingsManager, "listConfig").mockResolvedValue([
+				{ name: "foreign-profile", id: "foreign-profile-id", apiProvider: providerIdentifiers.anthropic },
+			])
+
+			// Restore a history item for a DIFFERENT task that pins a different profile.
+			const historyItem: HistoryItem = {
+				id: "other-task-id",
+				number: 2,
+				ts: Date.now(),
+				task: "Other task",
+				tokensIn: 0,
+				tokensOut: 0,
+				totalCost: 0,
+				apiConfigName: "foreign-profile",
+			}
+
+			await provider.createTaskWithHistoryItem(historyItem)
+
+			// The foreign profile activation must skip the current task's rebuild.
+			expect(activateProviderProfileSpy).toHaveBeenCalledWith(
+				{ name: "foreign-profile" },
+				expect.objectContaining({ skipCurrentTaskRebuild: true }),
+			)
+			// The running task's handler must not have been touched.
+			expect(runningTask.updateApiConfiguration).not.toHaveBeenCalled()
+			expect(runningTask.restartRequestForModelSwitch).not.toHaveBeenCalled()
 		})
 	})
 

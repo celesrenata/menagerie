@@ -258,7 +258,7 @@ describe("backend spread agrees with lease throttling (finding #3, second half)"
 			openAiOmniRouteReasonerRouteId: "hybrid/code",
 			openAiOmniRouteCustomRoutes: [{ name: "overflow", modelId: "ollama/code", capability: "reasoner" }],
 		})
-		const codeCapableRouteIds = collectCodeCapableRouteIds(p, "parent")
+		const codeCapableRouteIds = collectCodeCapableRouteIds(p)
 		expect(codeCapableRouteIds).toEqual(["hybrid/code", "ollama/code"])
 
 		// Resolve route ids for 6 coders (coderOrdinal 0..5), the default reasoning type.

@@ -463,7 +463,11 @@ export async function runParallelTasks(
 				// makes, and on nothing else (omniroute-fleet-topology Req 17.4). The
 				// lane is a `CapabilityLane`, assignable to the context's `string` field.
 				context.capabilityLane = lane
-				const codeCapableRouteIds = collectCodeCapableRouteIds(context.apiConfiguration, parentModelId)
+				// Built from the WORKER's own profile: when nothing is configured the
+				// list is empty so resolveLaneRouteId's own-model tier (the worker's
+				// saved profile model) wins over the parent's planner model. Passing
+				// the parent id here re-opened the planner-inheritance trap.
+				const codeCapableRouteIds = collectCodeCapableRouteIds(context.apiConfiguration)
 				// omniroute-fleet-topology 14.6: when published lane routing is enabled and
 				// this routeless worker's lane maps to a published Public_Route, resolve the
 				// model id to that route; otherwise fall through to today's lane→role-route
@@ -716,7 +720,7 @@ export async function runParallelTasks(
 							route: undefined,
 							parentModelId,
 							coderOrdinal: undefined,
-							codeCapableRouteIds: collectCodeCapableRouteIds(context.apiConfiguration, parentModelId),
+							codeCapableRouteIds: collectCodeCapableRouteIds(context.apiConfiguration),
 						})
 						if (routeId) context.apiConfiguration.openAiModelId = routeId
 						return context

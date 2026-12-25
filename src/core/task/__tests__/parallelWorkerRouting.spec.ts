@@ -135,9 +135,9 @@ describe("resolveWorkerModelId (three-tier precedence)", () => {
 
 describe("collectCodeCapableRouteIds", () => {
 	it("includes the reasoner route id when set", () => {
-		expect(collectCodeCapableRouteIds(profile({ openAiOmniRouteReasonerRouteId: "hybrid/code" }), undefined)).toEqual(
-			["hybrid/code"],
-		)
+		expect(collectCodeCapableRouteIds(profile({ openAiOmniRouteReasonerRouteId: "hybrid/code" }))).toEqual([
+			"hybrid/code",
+		])
 	})
 
 	it("includes custom routes classified reasoner or general, preserving config order", () => {
@@ -148,7 +148,7 @@ describe("collectCodeCapableRouteIds", () => {
 				{ name: "mech", modelId: "llama/general", capability: "general" },
 			],
 		})
-		expect(collectCodeCapableRouteIds(p, undefined)).toEqual(["hybrid/code", "ollama/code", "llama/general"])
+		expect(collectCodeCapableRouteIds(p)).toEqual(["hybrid/code", "ollama/code", "llama/general"])
 	})
 
 	it("excludes reader/long-context/vision and unclassified custom routes", () => {
@@ -161,7 +161,7 @@ describe("collectCodeCapableRouteIds", () => {
 				{ name: "legacy", modelId: "ollama/legacy" },
 			],
 		})
-		expect(collectCodeCapableRouteIds(p, undefined)).toEqual(["hybrid/code"])
+		expect(collectCodeCapableRouteIds(p)).toEqual(["hybrid/code"])
 	})
 
 	it("de-duplicates repeated route ids", () => {
@@ -169,12 +169,16 @@ describe("collectCodeCapableRouteIds", () => {
 			openAiOmniRouteReasonerRouteId: "hybrid/code",
 			openAiOmniRouteCustomRoutes: [{ name: "dup", modelId: "hybrid/code", capability: "reasoner" }],
 		})
-		expect(collectCodeCapableRouteIds(p, undefined)).toEqual(["hybrid/code"])
+		expect(collectCodeCapableRouteIds(p)).toEqual(["hybrid/code"])
 	})
 
-	it("falls back to the parent model id when nothing is configured", () => {
-		expect(collectCodeCapableRouteIds(profile(), "parent-model")).toEqual(["parent-model"])
-		expect(collectCodeCapableRouteIds(profile(), undefined)).toEqual([])
+	it("returns an empty list when nothing is configured (no parent fallback injected)", () => {
+		// Regression lock: the empty case must NOT carry the parent model id.
+		// Injecting it re-opened the parent-planner-inheritance trap — a code
+		// worker whose profile pins its own hybrid/code but leaves the reasoner
+		// route id null round-roinned over a list of only the parent's planner.
+		expect(collectCodeCapableRouteIds(profile())).toEqual([])
+		expect(collectCodeCapableRouteIds(profile({ openAiModelId: "hybrid/code" }))).toEqual([])
 	})
 })
 
@@ -217,7 +221,7 @@ describe("resolveLaneRouteId (lane → route-id spread)", () => {
 				lane: "coder.primary",
 				taskType: "implementation",
 				profile: p,
-				codeCapableRouteIds: collectCodeCapableRouteIds(p, "parent"),
+				codeCapableRouteIds: collectCodeCapableRouteIds(p),
 				coderOrdinal: 0,
 			}),
 		).toBe("hybrid/code")
@@ -330,6 +334,28 @@ describe("resolveLaneRouteId (lane → route-id spread)", () => {
 					lane: "coder.primary",
 					profile: profile({ openAiModelId: "hybrid/code" }),
 					parentModelId: "hybrid/planner",
+				}),
+			).toBe("hybrid/code")
+		})
+
+		it("never round-robins a coder onto the parent planner via an injected fallback id", () => {
+			// Exact live-bug scenario: a code worker's profile pins its own
+			// hybrid/code model, the reasoner route id is unset, so
+			// collectCodeCapableRouteIds returns []. The list must stay empty so
+			// the own-model tier wins; injecting the parent id (the old
+			// collectCodeCapableRouteIds fallback) sent code work to hybrid/planner.
+			const codeCapableRouteIds = collectCodeCapableRouteIds(
+				profile({ openAiModelId: "hybrid/code" }),
+			)
+			expect(codeCapableRouteIds).toEqual([])
+			expect(
+				resolveLaneRouteId({
+					...base,
+					lane: "coder.primary",
+					profile: profile({ openAiModelId: "hybrid/code" }),
+					parentModelId: "hybrid/planner",
+					coderOrdinal: 0,
+					codeCapableRouteIds,
 				}),
 			).toBe("hybrid/code")
 		})

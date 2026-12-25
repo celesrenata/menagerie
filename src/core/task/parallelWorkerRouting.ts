@@ -213,10 +213,17 @@ export function assignLanes(
  * `"long-context"`, `"vision"`, and an unclassified route with no `capability` —
  * is excluded, so the spread can NEVER send code work to a reader-only alias.
  * Config order is preserved so the round-robin in {@link resolveLaneRouteId} is
- * deterministic. When the result is empty, falls back to `[parentModelId]`
- * (filtered of `undefined`) so single-model behavior is unchanged.
+ * deterministic. When nothing is configured the list is EMPTY (no fallback id
+ * injected): {@link resolveLaneRouteId} then resolves the coder lane through
+ * `openAiOmniRouteReasonerRouteId ?? codeCapableRouteIds[0] ?? ownModelFallback`,
+ * where `ownModelFallback` is the worker's own saved profile model before the
+ * parent's. Injecting the PARENT model id into this list is a planner-
+ * inheritance trap: a code worker whose profile pins its own `openAiModelId`
+ * (e.g. `hybrid/code`) but leaves the reasoner route id null would round-robin
+ * over a list containing only the parent's `hybrid/planner`, running code work
+ * on the planner backend.
  */
-export function collectCodeCapableRouteIds(profile: ProviderSettings, parentModelId: string | undefined): string[] {
+export function collectCodeCapableRouteIds(profile: ProviderSettings): string[] {
 	const ids: string[] = []
 	const push = (id: string | undefined) => {
 		if (id && !ids.includes(id)) ids.push(id)
@@ -226,9 +233,6 @@ export function collectCodeCapableRouteIds(profile: ProviderSettings, parentMode
 		if (route.capability === "reasoner" || route.capability === "general") {
 			push(route.modelId)
 		}
-	}
-	if (ids.length === 0 && parentModelId) {
-		return [parentModelId]
 	}
 	return ids
 }
@@ -247,7 +251,11 @@ export interface ResolveLaneRouteIdArgs {
 	readonly parentModelId: string | undefined
 	/** This worker's 0-based index among `coder.primary` workers ONLY (round-robin key). */
 	readonly coderOrdinal: number | undefined
-	/** The ordered, de-duplicated code-capable route ids from {@link collectCodeCapableRouteIds}. */
+	/**
+	 * The ordered, de-duplicated code-capable route ids from
+	 * {@link collectCodeCapableRouteIds}, built from THIS WORKER's profile (its
+	 * empty-config fallback is the worker's own saved model, never the parent's).
+	 */
 	readonly codeCapableRouteIds: readonly string[]
 }
 
@@ -382,6 +390,8 @@ export function resolveLaneRouteId(args: ResolveLaneRouteIdArgs): string | undef
 					((ordinal % codeCapableRouteIds.length) + codeCapableRouteIds.length) % codeCapableRouteIds.length
 				return codeCapableRouteIds[index]
 			}
+			// Single id (or none): never let a code-capable id be skipped in
+			// favor of the parent's model — that inherits the planner lane.
 			return profile.openAiOmniRouteReasonerRouteId ?? codeCapableRouteIds[0] ?? ownModelFallback
 		}
 		case "reasoning.escalation":

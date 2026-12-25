@@ -1543,6 +1543,18 @@ export class ClineProvider
 		const currentTask = this.getCurrentTask()
 		const isRehydratingCurrentTask = currentTask && currentTask.taskId === historyItem.id
 
+		// A restore that targets a DIFFERENT task than the one currently running
+		// must not re-point the running task's API handler at the restored task's
+		// mode/profile. Profile activation (activateProviderProfile) rebuilds the
+		// CURRENT task's handler and restarts its in-flight request on a model
+		// change — that is correct for an explicit user switch, but wrong when the
+		// activation merely belongs to another task's restore (e.g. a stale
+		// webview reattach, a task-board recovery, or a background worker's
+		// profile work landing while the orchestrator is mid-run). The restored
+		// task still gets its own handler from the global state written below;
+		// only the running task is left untouched.
+		const guardCurrentTaskFromForeignRestore = !isRehydratingCurrentTask && !!currentTask
+
 		// If the requested task is the live current task and actively in progress,
 		// a webview reattach (reconnect / restoreTaskState / resumeTask) must not
 		// rebuild it: constructing a fresh Task, aborting the running instance,
@@ -1619,7 +1631,10 @@ export class ClineProvider
 							const hasActualSettings = !!fullProfile.apiProvider
 
 							if (hasActualSettings) {
-								await this.activateProviderProfile({ name: profile.name })
+								await this.activateProviderProfile(
+									{ name: profile.name },
+									{ skipCurrentTaskRebuild: guardCurrentTaskFromForeignRestore },
+								)
 							} else {
 								// The task will continue with the current/default configuration.
 							}
@@ -1651,7 +1666,11 @@ export class ClineProvider
 					if (profile.apiProvider) {
 						await this.activateProviderProfile(
 							{ name: profile.name },
-							{ persistModeConfig: false, persistTaskHistory: false },
+							{
+								persistModeConfig: false,
+								persistTaskHistory: false,
+								skipCurrentTaskRebuild: guardCurrentTaskFromForeignRestore,
+							},
 						)
 					}
 				} catch (error) {
@@ -2398,6 +2417,30 @@ export class ClineProvider
 		return !!this.getProviderProfileEntry(name)
 	}
 
+	/**
+	 * Finds the mode whose saved profile mapping already points at `profileId`.
+	 * Used when a profile is upserted while a DIFFERENT mode is the live global
+	 * mode (e.g. a worker profile created from a background task): binding the
+	 * profile to the live mode would corrupt the mode→profile mapping and make
+	 * the next mode switch resolve to the wrong profile. Returns undefined when
+	 * no mode mapping references the profile yet.
+	 */
+	private async resolveProfileOwnerMode(profileId: string): Promise<Mode | undefined> {
+		try {
+			const { modeApiConfigs } = await this.providerSettingsManager.export()
+			if (!modeApiConfigs) return undefined
+			const owner = (Object.entries(modeApiConfigs) as Array<[Mode, string | undefined]>).find(
+				([, configId]) => configId === profileId,
+			)
+			return owner?.[0]
+		} catch {
+			// export() can fail (e.g. an unparseable profile store). Falling back to
+			// the caller's live-mode binding preserves the previous behavior; the
+			// owner lookup is an optimization, not a correctness requirement.
+			return undefined
+		}
+	}
+
 	async upsertProviderProfile(
 		name: string,
 		providerSettings: ProviderSettings,
@@ -2415,31 +2458,48 @@ export class ClineProvider
 				if (signal.aborted) return id
 
 				if (activate) {
-					const { mode } = await this.getState()
-
-					// These promises do the following:
-					// 1. Adds or updates the list of provider profiles.
-					// 2. Sets the current provider profile.
-					// 3. Sets the current mode's provider profile.
-					// 4. Copies the provider settings to the context.
-					//
-					// Note: 1, 2, and 4 can be done in one `ContextProxy` call:
-					// this.contextProxy.setValues({ ...providerSettings, listApiConfigMeta: ..., currentApiConfigName: ... })
-					// We should probably switch to that and verify that it works.
-					// I left the original implementation in just to be safe.
+					// A profile activation must not rebuild the CURRENT task's API
+					// handler unless the task explicitly opted into this profile.
+					// The current task can be an orchestrator mid-run (streaming or
+					// in retry backoff) while a different task/profile is being
+					// created in the background; force-rebuilding here would abort
+					// and re-route its in-flight request (the mid-run mode/profile
+					// flip). Activation still updates the global profile state and
+					// the profile store; only the current task's handler is left
+					// alone. Explicit profile switches (Settings / selector /
+					// submitUserMessage) go through `activateProviderProfile` /
+					// `setProviderProfile`, which rebuild the current task.
 					await Promise.all([
 						this.updateGlobalState("listApiConfigMeta", await this.providerSettingsManager.listConfig()),
 						this.updateGlobalState("currentApiConfigName", name),
-						this.providerSettingsManager.setModeConfig(mode, id),
 						this.contextProxy.setProviderSettings(providerSettings),
 					])
 
-					// Change the provider for the current task.
-					// TODO: We should rename `buildApiHandler` for clarity (e.g. `getProviderClient`).
-					this.updateTaskApiHandlerIfNeeded(providerSettings, { forceRebuild: true })
+					// Bind the upserted profile to the mode that actually owns it.
+					// Previously this wrote the LIVE global mode's mapping, which
+					// corrupted the mapping whenever the upserted profile belonged
+					// to a different mode (e.g. a worker profile upserted while the
+					// orchestrator's mode was current): the next mode switch would
+					// then resolve this mode to the wrong profile and restart the
+					// in-flight request.
+					const { mode } = await this.getState()
+					const profileOwner = await this.resolveProfileOwnerMode(id)
+					if (profileOwner) {
+						await this.providerSettingsManager.setModeConfig(profileOwner, id)
+					} else {
+						await this.providerSettingsManager.setModeConfig(mode, id)
+					}
 
-					// Keep the current task's sticky provider profile in sync with the newly-activated profile.
-					await this.persistStickyProviderProfileToCurrentTask(name)
+					// Keep the current task's sticky provider profile in sync ONLY
+					// when the task's own profile already is this profile. An
+					// unrelated background profile must not overwrite the running
+					// task's sticky profile or restart its request.
+					const currentTask = this.getCurrentTask()
+					const currentTaskProfileName = currentTask ? await currentTask.getTaskApiConfigName() : undefined
+					if (currentTaskProfileName === name) {
+						this.updateTaskApiHandlerIfNeeded(providerSettings, { forceRebuild: true })
+						await this.persistStickyProviderProfileToCurrentTask(name)
+					}
 				} else {
 					await this.updateGlobalState("listApiConfigMeta", await this.providerSettingsManager.listConfig())
 				}

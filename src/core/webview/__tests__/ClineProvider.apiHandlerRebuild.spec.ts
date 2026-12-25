@@ -113,6 +113,13 @@ vi.mock("../../task/Task", () => ({
 			taskId: options?.historyItem?.id || "test-task-id",
 			emit: vi.fn(),
 			setTaskApiConfigName: vi.fn(),
+			// The task's own sticky profile name. Defaults to the global
+			// currentApiConfigName ("test-config") so an explicit save of the
+			// task's own profile still rebuilds its handler. Tests that need a
+			// different profile override this.
+			getTaskApiConfigName: vi
+				.fn()
+				.mockResolvedValue(options?.historyItem?.apiConfigName ?? "test-config"),
 			updateApiConfiguration: vi.fn().mockImplementation(function (this: any, newConfig: any) {
 				this.apiConfiguration = newConfig
 			}),
@@ -416,6 +423,45 @@ describe("ClineProvider - API Handler Rebuild Guard", () => {
 			)
 
 			// Should not call buildApiHandler when there's no task
+			expect(buildApiHandlerMock).not.toHaveBeenCalled()
+		})
+
+		test("does not rebuild the current task when the upserted profile belongs to a different task's profile", async () => {
+			// Regression: a background worker profile upsert (e.g. a worker
+			// provider's profile work landing while the orchestrator is mid-run)
+			// must not re-point the CURRENT task's API handler at the unrelated
+			// profile. Only an explicit save of the current task's OWN profile
+			// rebuilds its handler.
+			const mockTask = new Task({
+				...defaultTaskOptions,
+				apiConfiguration: {
+					apiProvider: providerIdentifiers.openrouter,
+					openRouterModelId: "openai/gpt-4",
+				},
+			})
+			mockTask.api = {
+				getModel: vi.fn().mockReturnValue({
+					id: "openai/gpt-4",
+					info: { contextWindow: 128000 },
+				}),
+			} as unknown as Task["api"]
+
+			await provider.addClineToStack(mockTask)
+
+			// The task's own sticky profile is "test-config"; upsert an UNRELATED
+			// profile belonging to another task.
+			await provider.upsertProviderProfile(
+				"worker-profile",
+				{
+					apiProvider: providerIdentifiers.openrouter,
+					openRouterModelId: "openai/gpt-4.1-mini",
+				},
+				true,
+			)
+
+			// The running task's handler must not have been rebuilt or restarted.
+			expect(mockTask.updateApiConfiguration).not.toHaveBeenCalled()
+			expect(mockTask.restartRequestForModelSwitch).not.toHaveBeenCalled()
 			expect(buildApiHandlerMock).not.toHaveBeenCalled()
 		})
 	})
