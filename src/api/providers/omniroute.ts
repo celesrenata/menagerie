@@ -156,10 +156,9 @@ export function isLockedToOmniRouteTier1(configuration: ProviderSettings): boole
  * live `--max-model-len` / `num_ctx` the backends actually serve, so Menagerie's
  * auto-condense math (`willManageContext`) measures usage against the real window
  * instead of the flat `openAiModelInfoSaneDefaults.contextWindow` (128k) that every
- * route would otherwise share:
- *   - code/research/long/reviewer/tester/frontier -> Qwen 3.8 27B NVFP4 on the 5090 (qwen27b MAX_TOKENS 262144)
- *   - planner routes -> DeepSeek V4.1 1017 on the M5 Max (llama.cpp, 163840 per slot)
- *   - reader routes  -> Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (vLLM max_model_len 65536)
+ * route would otherwise share. Re-measured against the live fleet (2026-12-24):
+ *   - code/reader/long/research/reviewer/tester/frontier -> qwen4-35b-a3b on vLLM (262144)
+ *   - planner -> DeepSeek V4.1 1017 flash on llama.cpp (1048576)
  *   - tiny/fast/m5-reader -> small local models; keep conservative 32768
  *
  * Keep these in lockstep with the serving config when it changes. A route absent
@@ -167,7 +166,7 @@ export function isLockedToOmniRouteTier1(configuration: ProviderSettings): boole
  * sane default), so an unknown/new route is never given a wrong window.
  */
 export const OMNIROUTE_ROUTE_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
-	// Qwen 3.8 27B NVFP4 on the 5090 (qwen27b MAX_TOKENS 262144).
+	// qwen4-35b-a3b on vLLM (262144).
 	"hybrid/code": 262144,
 	"pool/tier1/code": 262144,
 	"pool/tier2/code": 262144,
@@ -178,18 +177,19 @@ export const OMNIROUTE_ROUTE_CONTEXT_WINDOWS: Readonly<Record<string, number>> =
 	"hybrid/reviewer": 262144,
 	"hybrid/tester": 262144,
 	"hybrid/frontier": 262144,
-	// DeepSeek V4.1 1017 on the M5 Max (llama.cpp, 163840 per slot).
-	"hybrid/planner": 163840,
-	"pool/tier1/planner": 163840,
-	"pool/tier2/planner": 163840,
-	// Granite 4.2 8B on gremlin-1's 4070 Ti SUPER (vLLM max_model_len 65536).
-	// Kept here, not as an OmniRoute combo context_length: that field also drives
-	// OmniRoute's reactive compaction, which trims every tool result to 2000 chars
-	// at a small window and leaves the reader re-reading files it can never see whole.
-	"hybrid/reader": 65536,
-	"pool/tier1/reader": 65536,
-	"local/reader": 65536,
-	"secure/reader": 65536,
+	// DeepSeek V4.1 1017 flash on llama.cpp (1048576 per slot). Only the tier-1 planner
+	// lane is served by DeepSeek; tier-2 planner is cloud (codestral, ~128k) and is
+	// deliberately left unpinned so the published catalog answers for it.
+	"hybrid/planner": 1048576,
+	"pool/tier1/planner": 1048576,
+	// qwen4-35b-a3b on vLLM (262144). Kept here, not as an OmniRoute combo
+	// context_length: that field also drives OmniRoute's reactive compaction, which
+	// trims every tool result to 2000 chars at a small window and leaves the reader
+	// re-reading files it can never see whole.
+	"hybrid/reader": 262144,
+	"pool/tier1/reader": 262144,
+	"local/reader": 262144,
+	"secure/reader": 262144,
 	// Inkling 2 Mini (Basalt, NVFP4 KV) on the 5090: explicit, opt-in experimental routes. 163840 is the per-slot TOTAL
 	// (prompt plus reply), not an input budget; the reply reservation comes from the profile's max output tokens.
 	// Never reached through hybrid/* or pool/*: a profile must name one of these routes to use Inkling.

@@ -702,6 +702,17 @@ grew in these areas:
   > larger model window. The static map now wins for pinned routes; the catalog
   > still fills unpinned routes. See the map comment above
   > `OMNIROUTE_ROUTE_CONTEXT_WINDOWS`.
+- **Fleet re-measure (2026-12-24)** (`src/api/providers/omniroute.ts`,
+  `OMNIROUTE_ROUTE_CONTEXT_WINDOWS`): the serving fleet under the `hybrid/*`
+  routes changed — the reader lanes moved off Granite 4.2 8B (65,536) onto
+  `qwen4-35b-a3b` on vLLM (262,144, matching the code lanes), and the planner
+  lanes moved onto `deepseek-v4.1-flash-1017` on llama.cpp (1,048,576, up from
+  163,840). The pins were re-measured against the live catalog and live
+  completion probes; `pool/tier2/planner` (cloud codestral, ~128k) is left
+  unpinned so the published catalog answers for it. The stale reader pin was
+  the direct cause of premature auto-condense (~51k threshold on a 262k
+  backend) on reader-mode tasks. See the dated entries below for the original
+  values.
 - **Prompt caching** (`65674ebea`, `src/api/providers/openai.ts`): OmniRoute
   profiles get `supportsPromptCache: true` unless the profile's custom model
   info sets it explicitly, so `cache_control` markers ride every OmniRoute

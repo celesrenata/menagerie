@@ -355,11 +355,34 @@ describe("Inkling experimental routes", () => {
 	})
 
 	it("no hybrid or pool route maps to the Inkling window by accident", () => {
+		// Inkling (163840) is the only 163840 window left after the fleet re-measure;
+		// every other route either pins 262144 (qwen4-35b-a3b lanes) or 1048576
+		// (DeepSeek planner lanes).
 		for (const [route, window] of Object.entries(OMNIROUTE_ROUTE_CONTEXT_WINDOWS)) {
-			if (window === 163840 && !route.startsWith("experimental/")) {
-				expect(route).toMatch(/planner/) // the DeepSeek planner routes share 163840
+			if (window === 163840) {
+				expect(route).toMatch(/^experimental\//)
 			}
 		}
+	})
+
+	it("pins the DeepSeek planner routes to the 1M llama.cpp window", () => {
+		// Live fleet (2026-12-24): hybrid/planner and the tier-1 planner lane are served
+		// by deepseek-v4.1-flash-1017 on llama.cpp, whose --max-model-len is 1048576.
+		// tier-2 planner is cloud (codestral) and is deliberately left unpinned so the
+		// published catalog answers for it.
+		expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS["hybrid/planner"]).toBe(1_048_576)
+		expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS["pool/tier1/planner"]).toBe(1_048_576)
+		expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS["pool/tier2/planner"]).toBeUndefined()
+	})
+
+	it("pins the reader routes to the qwen4-35b-a3b window, not the retired Granite 8B", () => {
+		// Live fleet (2026-12-24): hybrid/reader is served by qwen4-35b-a3b on vLLM
+		// (262144), not the retired Granite 4.2 8B (65536). A stale 65k pin made
+		// auto-condense fire at ~51k tokens on a 262k-window backend.
+		expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS["hybrid/reader"]).toBe(262144)
+		expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS["pool/tier1/reader"]).toBe(262144)
+		expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS["local/reader"]).toBe(262144)
+		expect(OMNIROUTE_ROUTE_CONTEXT_WINDOWS["secure/reader"]).toBe(262144)
 	})
 })
 
@@ -371,8 +394,8 @@ describe("resolveOmniRouteContextWindow", () => {
 
 	it("returns the mapped served window for a known route (constant fallback)", () => {
 		expect(resolveOmniRouteContextWindow("hybrid/code")).toBe(262144)
-		expect(resolveOmniRouteContextWindow("hybrid/planner")).toBe(163840)
-		expect(resolveOmniRouteContextWindow("hybrid/reader")).toBe(65536)
+		expect(resolveOmniRouteContextWindow("hybrid/planner")).toBe(1048576)
+		expect(resolveOmniRouteContextWindow("hybrid/reader")).toBe(262144)
 	})
 
 	it("falls back to the profile window for an unknown route when one is given", () => {
@@ -386,7 +409,7 @@ describe("resolveOmniRouteContextWindow", () => {
 
 	it("prefers the constant map over the profile window and the 128k default", () => {
 		// A boilerplate profile default must not over-fill a small route or shrink a large one.
-		expect(resolveOmniRouteContextWindow("hybrid/reader", 131072)).toBe(65536)
+		expect(resolveOmniRouteContextWindow("hybrid/reader", 131072)).toBe(262144)
 		expect(resolveOmniRouteContextWindow("hybrid/code", 32768)).toBe(262144)
 	})
 
@@ -417,7 +440,7 @@ describe("resolveOmniRouteContextWindow", () => {
 
 		it("does NOT let a published window override a PINNED route (static map wins)", async () => {
 			// The reader-route regression guard: hybrid/code (262144) and the reader
-			// routes (65536) are deliberate serving-config pins. A stale or
+			// routes (262144) are deliberate serving-config pins. A stale or
 			// compaction-inflated catalog value must not shrink them and make
 			// auto-condense fire far below the real served window.
 			__setPublishedCatalogDeps({
@@ -433,7 +456,7 @@ describe("resolveOmniRouteContextWindow", () => {
 			refreshPublishedCatalogIfStale(serverUrl)
 			await vi.waitFor(() => {
 				expect(resolveOmniRouteContextWindow("hybrid/code", undefined, serverUrl)).toBe(262144)
-				expect(resolveOmniRouteContextWindow("hybrid/reader", undefined, serverUrl)).toBe(65536)
+				expect(resolveOmniRouteContextWindow("hybrid/reader", undefined, serverUrl)).toBe(262144)
 			})
 		})
 
