@@ -7,6 +7,7 @@ import { formatResponse } from "../prompts/responses"
 import { Package } from "../../shared/package"
 import type { ToolUse } from "../../shared/tools"
 import { t } from "../../i18n"
+import { findUnintegratedWorkerPatches, type UnintegratedPatch } from "../task/parallelPatchIntegration"
 
 import { BaseTool, ToolCallbacks } from "./BaseTool"
 import { sanitizeToolUseId } from "../../utils/tool-id"
@@ -87,6 +88,28 @@ export class AttemptCompletionTool extends BaseTool<"attempt_completion"> {
 				),
 			)
 			return
+		}
+
+		// Worker patches exported by parallel_tasks are the parent's to integrate; the
+		// runtime never applies them. Refuse completion while any settled worker's saved
+		// patch still applies cleanly to the workspace, so a parent cannot claim a
+		// consolidation it never performed. The check fails open (no block) when the
+		// patch is already applied, drifted, empty, or the workspace is not a repository.
+		if (!task.parallelWorker) {
+			const unintegrated = await findParentUnintegratedPatches(task)
+			if (unintegrated.length > 0) {
+				task.consecutiveMistakeCount++
+				task.recordToolError("attempt_completion")
+				const listing = unintegrated
+					.map((entry) => `${entry.workerName} (batch ${entry.batchId}): ${entry.patchPath}`)
+					.join("\n")
+				pushToolResult(
+					formatResponse.toolError(
+						`Cannot complete: parallel_tasks worker patches are not integrated into the workspace yet. Apply each patch (or explicitly decide to discard it) before completing. Pending patches:\n${listing}`,
+					),
+				)
+				return
+			}
 		}
 		try {
 			if (!result) {
@@ -350,6 +373,28 @@ export class AttemptCompletionTool extends BaseTool<"attempt_completion"> {
 		task.emitFinalTokenUsageUpdate()
 
 		task.emit(RooCodeEventName.TaskCompleted, task.taskId, task.getTokenUsage(), task.toolUsage)
+	}
+}
+
+/**
+ * Resolve the parent's unintegrated worker patches for the completion gate.
+ * Returns an empty list whenever the audit cannot run — no provider/storage
+ * context, no task workspace, or an audit that throws — so the gate only ever
+ * blocks on a positive finding, never on an infrastructure failure.
+ */
+async function findParentUnintegratedPatches(task: Task): Promise<UnintegratedPatch[]> {
+	const provider = task.providerRef?.deref()
+	const storageRoot = provider?.context?.globalStorageUri?.fsPath
+	const workspace = task.cwd
+	if (!storageRoot || !workspace) return []
+	try {
+		return await findUnintegratedWorkerPatches({
+			storageRoot,
+			parentTaskId: task.taskId,
+			parentCwd: workspace,
+		})
+	} catch {
+		return []
 	}
 }
 

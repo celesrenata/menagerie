@@ -27,6 +27,13 @@ vi.mock("../../../shared/package", () => ({
 	},
 }))
 
+// The patch-integration audit performs real filesystem/git work; the completion
+// gate spec stubs it so each test controls exactly which patches are pending.
+const mockFindUnintegrated = vi.hoisted(() => vi.fn())
+vi.mock("../../task/parallelPatchIntegration", () => ({
+	findUnintegratedWorkerPatches: (...args: unknown[]) => mockFindUnintegrated(...args),
+}))
+
 import { attemptCompletionTool, AttemptCompletionCallbacks } from "../AttemptCompletionTool"
 import { Task } from "../../task/Task"
 import { AskApproval, HandleError, PushToolResult } from "../../../shared/tools"
@@ -47,6 +54,8 @@ describe("attemptCompletionTool", () => {
 		mockHandleError = vi.fn<HandleError>()
 		mockToolDescription = vi.fn<() => string>()
 		mockAskFinishSubTaskApproval = vi.fn<() => Promise<boolean>>()
+		mockFindUnintegrated.mockReset()
+		mockFindUnintegrated.mockResolvedValue([])
 		mockGetConfiguration = vi.fn<() => any>(() => ({
 			get: vi.fn((key: string, defaultValue: any) => {
 				if (key === "preventCompletionWithOpenTodos") {
@@ -109,6 +118,79 @@ describe("attemptCompletionTool", () => {
 				deref: () => ({ backgroundBatches: { hasActive: () => false } }),
 			} as unknown as Task["providerRef"]
 			await attemptCompletionTool.handle(mockTask as Task, block, callbacksFor())
+			expect(mockTask.recordToolError).not.toHaveBeenCalled()
+		})
+	})
+	describe("worker patch integration guard", () => {
+		const block: AttemptCompletionToolUse = {
+			type: "tool_use",
+			name: "attempt_completion",
+			params: { result: "done" },
+			nativeArgs: { result: "done" },
+			partial: false,
+		}
+		const callbacksFor = (): AttemptCompletionCallbacks => ({
+			askApproval: mockAskApproval,
+			handleError: mockHandleError,
+			pushToolResult: mockPushToolResult,
+			askFinishSubTaskApproval: mockAskFinishSubTaskApproval,
+			toolDescription: mockToolDescription,
+		})
+		const providerWithStorage = {
+			backgroundBatches: { hasActive: () => false },
+			context: { globalStorageUri: { fsPath: "/storage" } },
+		}
+
+		it("refuses completion while a worker patch is still unintegrated", async () => {
+			Object.assign(mockTask, {
+				providerRef: { deref: () => providerWithStorage },
+				cwd: "/workspace",
+			} as unknown as Partial<Task>)
+			mockFindUnintegrated.mockResolvedValue([
+				{ batchId: "b1", workerName: "api", patchPath: "/storage/parallel-tasks/b1/worker-1.patch" },
+			])
+			await attemptCompletionTool.handle(mockTask as Task, block, callbacksFor())
+			expect(mockFindUnintegrated).toHaveBeenCalledWith({
+				storageRoot: "/storage",
+				parentTaskId: "task_1",
+				parentCwd: "/workspace",
+			})
+			expect(mockTask.recordToolError).toHaveBeenCalledWith("attempt_completion")
+			expect(mockPushToolResult).toHaveBeenCalledWith(
+				expect.stringContaining("not integrated"),
+			)
+			expect(mockPushToolResult).toHaveBeenCalledWith(expect.stringContaining("worker-1.patch"))
+			expect(mockTask.say).not.toHaveBeenCalledWith("completion_result", expect.anything(), expect.anything())
+		})
+
+		it("allows completion once every patch is integrated", async () => {
+			Object.assign(mockTask, {
+				providerRef: { deref: () => providerWithStorage },
+				cwd: "/workspace",
+			} as unknown as Partial<Task>)
+			mockFindUnintegrated.mockResolvedValue([])
+			await attemptCompletionTool.handle(mockTask as Task, block, callbacksFor())
+			expect(mockFindUnintegrated).toHaveBeenCalled()
+			expect(mockTask.recordToolError).not.toHaveBeenCalled()
+		})
+
+		it("skips the audit for a parallel worker (it has no parent patches to integrate)", async () => {
+			Object.assign(mockTask, {
+				providerRef: { deref: () => providerWithStorage },
+				cwd: "/workspace",
+				parallelWorker: true,
+			} as unknown as Partial<Task>)
+			await attemptCompletionTool.handle(mockTask as Task, block, callbacksFor())
+			expect(mockFindUnintegrated).not.toHaveBeenCalled()
+		})
+
+		it("fails open when the audit cannot run (no storage root)", async () => {
+			Object.assign(mockTask, {
+				providerRef: { deref: () => ({ backgroundBatches: { hasActive: () => false }, context: undefined }) },
+				cwd: "/workspace",
+			} as unknown as Partial<Task>)
+			await attemptCompletionTool.handle(mockTask as Task, block, callbacksFor())
+			expect(mockFindUnintegrated).not.toHaveBeenCalled()
 			expect(mockTask.recordToolError).not.toHaveBeenCalled()
 		})
 	})
