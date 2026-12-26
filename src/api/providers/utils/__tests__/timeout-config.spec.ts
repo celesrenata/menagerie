@@ -1,5 +1,6 @@
 // npx vitest run api/providers/utils/__tests__/timeout-config.spec.ts
 
+import { readFileSync } from "node:fs"
 import { getApiRequestTimeout, getApiStreamIdleTimeout } from "../timeout-config"
 import * as vscode from "vscode"
 
@@ -137,6 +138,46 @@ describe("getApiRequestTimeout", () => {
 		expect(timeout).toBe(1800000) // Should fall back to default since it's not a number
 	})
 })
+
+// Regression guard for the "No data received from the provider for 600s
+// (first_chunk)" abort loop on queued 300k-token local models. VS Code applies
+// the contribution manifest's `default` when the user has no override, and the
+// argument to get() is only the fallback when the key is absent from the
+// effective configuration entirely — so a stale manifest default (600/300)
+// silently beats the code default (1800/1800) and the code-side raise in
+// 921337354 was dead. These tests pin the manifest defaults to the code
+// defaults so the two can never drift again.
+describe("manifest defaults match the code defaults (getConfiguration fallbacks)", () => {
+	const manifestPath = new URL("../../../../package.json", import.meta.url)
+	const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"))
+	const properties = manifest.contributes.configuration.properties
+
+	it("menagerie.apiRequestTimeout manifest default is 1800 (matches getApiRequestTimeout fallback)", () => {
+		expect(properties["menagerie.apiRequestTimeout"].default).toBe(1800)
+	})
+
+	it("menagerie.apiStreamIdleTimeout manifest default is 1800 (matches getApiStreamIdleTimeout fallback)", () => {
+		expect(properties["menagerie.apiStreamIdleTimeout"].default).toBe(1800)
+	})
+
+	it("manifest defaults equal the code fallbacks at runtime", () => {
+		// Simulate VS Code: when no user override exists, the effective value IS
+		// the manifest default, which is what get() returns.
+		mockGetConfig.mockImplementation((_key: string, defaultValue: number) =>
+			properties[_key === "apiRequestTimeout" ? "menagerie.apiRequestTimeout" : "menagerie.apiStreamIdleTimeout"]
+				.default
+		)
+
+		expect(getApiRequestTimeout()).toBe(1800000)
+		expect(getApiStreamIdleTimeout()).toBe(1800000)
+		expect(defaultValueOf("apiRequestTimeout", properties)).toBe(1800)
+		expect(defaultValueOf("apiStreamIdleTimeout", properties)).toBe(1800)
+	})
+})
+
+function defaultValueOf(key: string, properties: Record<string, { default: unknown }>): unknown {
+	return properties[`menagerie.${key}`]?.default
+}
 
 describe("getApiStreamIdleTimeout", () => {
 	it("returns the 1800000ms default when the setting is unset", () => {
