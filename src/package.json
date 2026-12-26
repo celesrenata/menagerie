@@ -459,14 +459,14 @@
 				},
 				"menagerie.apiRequestTimeout": {
 					"type": "integer",
-					"default": 600,
+					"default": 1800,
 					"minimum": 1,
 					"maximum": 3600,
 					"description": "%settings.apiRequestTimeout.description%"
 				},
 				"menagerie.apiStreamIdleTimeout": {
 					"type": "integer",
-					"default": 300,
+					"default": 1800,
 					"minimum": 0,
 					"maximum": 3600,
 					"description": "%settings.apiStreamIdleTimeout.description%"
